@@ -169,6 +169,18 @@ fn a_clip_dictionary_without_suggestions_is_handled_and_selected() {
 }
 
 #[test]
+fn a_clip_dictionary_still_being_looked_up_plays_when_its_models_are_found() {
+    // A search hit: its preview, and with it the search for models, starts in the background.
+    show("a", disk(), vec![Item { vpath: Some("x/walk.ycd".into()), ..item("walk.ycd", ItemKind::Resource) }]);
+    let ui = headless();
+    ui.set_file_selected(0);
+    ui.set_preview_loading(true);
+    assert!(open_clip_dictionary_row(&ui, 0));
+    assert!(with_app(|a| a.play_when_ready), "it opens once a model is found");
+    assert_eq!(ui.get_status(), "Looking for a model to play the animation on…");
+}
+
+#[test]
 fn an_audio_container_still_decoding_plays_when_ready() {
     show("a", disk(), vec![item("sounds.awc", ItemKind::File)]);
     let ui = headless();
