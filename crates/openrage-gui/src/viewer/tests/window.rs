@@ -226,3 +226,19 @@ fn rows_of_parts_the_model_no_longer_has_are_left_alone() {
     assert_eq!(fewer.look.read().unwrap().parts, [false], "only the part that exists is changed");
     assert_eq!(h.win.get_parts().row_count(), rows.len());
 }
+
+#[test]
+fn a_model_shown_in_place_of_another_keeps_hidden_materials_and_chosen_colours() {
+    let (h, preview) = wired_model();
+    let default = preview.loaded.default_look().materials[0];
+    let chosen = [0.25, 0.5, 0.75, 1.0];
+    preview.look.write().unwrap().materials[0] = openrage_app::models::MaterialLook { visible: false, tint: chosen };
+    textures::swap_model(&mut h.state.borrow_mut(), preview.loaded.clone());
+    let shown = |h: &Harness| h.state.borrow().model().unwrap().look.read().unwrap().materials[0];
+    assert_eq!((shown(&h).visible, shown(&h).tint), (false, chosen));
+    // A colour nobody changed is the new model's own, not a copy of the old one.
+    let (h, preview) = wired_model();
+    preview.look.write().unwrap().materials[0].visible = false;
+    textures::swap_model(&mut h.state.borrow_mut(), preview.loaded.clone());
+    assert_eq!((shown(&h).visible, shown(&h).tint), (false, default.tint));
+}
