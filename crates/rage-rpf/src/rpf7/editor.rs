@@ -84,6 +84,11 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/").split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
 }
 
+/// The last part of a path: the name of the file or folder.
+fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn under(key: &str, prefix: &str) -> bool {
     key == prefix || key.starts_with(&format!("{prefix}/"))
 }
@@ -195,6 +200,7 @@ impl ArchiveEditor {
         if from_key != to_key && self.exists(&to).is_some() {
             return Err(err(format!("{to} already exists")));
         }
+        self.release_from_name(&from_key, leaf(&to))?;
         let moved: Vec<String> = self.files.keys().filter(|k| under(k, &from_key)).cloned().collect();
         for k in moved {
             let (display, slot) = self.files.remove(&k).expect("listed");
@@ -209,6 +215,70 @@ impl ArchiveEditor {
             self.dirs.insert(new_display.to_ascii_lowercase(), new_display);
         }
         self.changed = true;
+        Ok(())
+    }
+
+    /// Prepares the file `key` for the name `new_name`. GTA V picks the key of
+    /// an encrypted file by its name, so the stored bytes of such a file only
+    /// decrypt under the name they were encrypted for:
+    ///
+    /// - an encrypted file is decrypted and kept unencrypted from now on;
+    /// - a script (`.ysc`) and an archive with an encrypted table cannot be
+    ///   renamed: scripts are always read as encrypted, and an archive's
+    ///   table is keyed by the archive's name.
+    ///
+    /// Nothing is done for a directory (the names of its files stay), for a
+    /// move that keeps the name, or for a name that selects the same key.
+    fn release_from_name(&mut self, key: &str, new_name: &str) -> Result<(), RpfError> {
+        let Some((display, slot)) = self.files.get(key) else { return Ok(()) };
+        let old_name = leaf(display).to_owned();
+        let same_key = self.rpf.keys.as_deref().is_some_and(|k| k.name_hash(&old_name) == k.name_hash(new_name));
+        if old_name == new_name || same_key {
+            return Ok(());
+        }
+        let is_script = |name: &str| name.to_ascii_lowercase().ends_with(".ysc");
+        let plain = match slot {
+            Slot::Existing { meta: Meta::Resource { .. }, .. } | Slot::New(RawEntry::Resource { .. }) => {
+                if is_script(&old_name) || is_script(new_name) {
+                    return Err(err(format!(
+                        "{display}: scripts are encrypted with a key picked by their name and cannot be renamed"
+                    )));
+                }
+                return Ok(());
+            }
+            Slot::Existing { id, offset, meta: Meta::Binary { encrypted, .. } } => {
+                if !*encrypted {
+                    return self.check_archive_rename(display, *id, *offset);
+                }
+                let RawEntry::Binary { data, compressed, size, .. } = self.rpf.read_raw_entry(*id)? else {
+                    return Ok(());
+                };
+                (data, compressed, size)
+            }
+            Slot::New(RawEntry::Binary { encrypted: false, .. }) => return Ok(()),
+            Slot::New(RawEntry::Binary { data, compressed, size, .. }) => (data.clone(), *compressed, *size),
+        };
+        let (mut data, compressed, size) = plain;
+        self.rpf.decrypt(&mut data, &old_name, size)?;
+        let entry = RawEntry::Binary { data, compressed, size, encrypted: false };
+        self.files.get_mut(key).expect("looked up above").1 = Slot::New(entry);
+        Ok(())
+    }
+
+    /// Refuses to rename a nested archive whose table is encrypted with a key
+    /// picked by the archive's name (everything but an open or AES table).
+    fn check_archive_rename(&self, display: &str, id: EntryId, offset: u64) -> Result<(), RpfError> {
+        if !self.rpf.entry(id).is_archive() {
+            return Ok(());
+        }
+        let Ok(header) = self.rpf.read_raw(id, offset, 16) else { return Ok(()) };
+        let word = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+        let by_name = !matches!(Encryption::from_raw(word(12)), Encryption::None | Encryption::Open | Encryption::Aes);
+        if word(0) == super::MAGIC_RPF7 && by_name {
+            return Err(err(format!(
+                "{display}: the table of this archive is encrypted with a key picked by its name; it cannot be renamed"
+            )));
+        }
         Ok(())
     }
 
