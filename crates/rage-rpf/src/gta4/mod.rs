@@ -452,8 +452,10 @@ impl Gta4Archive {
         }
         match entry.kind {
             Gta4EntryKind::File { compressed: true, size, .. } => {
-                let mut out = Vec::with_capacity(size as usize);
-                flate2::read::ZlibDecoder::new(&data[..]).take(size).read_to_end(&mut out).map_err(|source| {
+                // `size` comes from the archive: reserve little, inflate no more than an entry can be.
+                let mut out = Vec::with_capacity(size.min(crate::PREALLOCATE) as usize);
+                let limit = size.min(crate::MAX_UNPACKED);
+                flate2::read::ZlibDecoder::new(&data[..]).take(limit).read_to_end(&mut out).map_err(|source| {
                     RpfError::Inflate { archive: self.display.clone(), entry: entry.name.clone(), source }
                 })?;
                 Ok(out)
