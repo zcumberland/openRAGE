@@ -7,13 +7,19 @@ use anyhow::{Result, bail};
 use rage_crypto::GtaVKeys;
 use rage_rpf::vfs::Node;
 
-use super::LoadedModel;
+use super::{LoadedModel, PedOutfit};
 
 /// Loads the model at `vpath` with its detail level `level` (0 the most detailed, 3 the least): GTA V drawables
 /// and fragments, GTA IV, RDR2 and GTA VI models (a level a model lacks gives way to the next one); other
 /// models come as they are.
 pub fn load_lod(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str, level: u64) -> Result<LoadedModel> {
     rage_formats::drawable::with_first_lod(level, || super::load(game_dir, keys, vpath))
+}
+
+/// Like [`load_lod`] for an RDR2 ped put together from an outfit: the same outfit again at detail level `level`
+/// (the ped's file alone would give its first outfit).
+pub fn load_ped_lod(game_dir: &Path, ped: &PedOutfit, level: u64) -> Result<LoadedModel> {
+    rage_formats::drawable::with_first_lod(level, || super::load_rdr2_ped(game_dir, &ped.name, ped.outfit))
 }
 
 /// The collision of the model at `vpath` (GTA V: a `.ybn` of the same name beside it, else the collision inside
