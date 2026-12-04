@@ -169,18 +169,7 @@ fn write_entry(
     s: &mut ExtractSummary,
     progress: &mut dyn FnMut(&ExtractSummary, &str),
 ) -> Result<()> {
-    let target = out.join(vfs::safe_relative_path(rel).with_context(|| format!("unsafe path {rel}"))?);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    match archive.read(id) {
-        Ok(data) => {
-            fs::write(&target, &data)?;
-            s.files += 1;
-            s.bytes += data.len() as u64;
-        }
-        Err(e) => s.failures.push(e.to_string()),
-    }
+    crate::extract::write_or_note(out, rel, archive.read(id).map_err(|e| e.to_string()), s);
     progress(s, rel);
     Ok(())
 }
