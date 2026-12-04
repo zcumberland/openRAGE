@@ -135,14 +135,22 @@ fn a_damaged_block_fails_the_dictionary() {
 }
 
 #[test]
-fn a_chain_that_loops_back_is_cut_off() {
+fn a_chain_that_loops_back_is_an_error_however_many_buckets_lead_into_it() {
     let mut m = Img::new(0x100);
     m.ptr(0x00, 0x20);
+    m.ptr(0x08, 0x20);
     m.ptr(0x20 + 8, 0x80);
     m.ptr(0x20 + 0x10, 0x20);
     let res = m.res(1);
-    assert_eq!(map_objects(&res, BASE, 1).unwrap().len(), 100_000);
+    for buckets in [1, 2] {
+        let error = map_objects(&res, BASE, buckets).unwrap_err().to_string();
+        assert!(error.contains("a hash map with more entries than a file holds"), "{error}");
+    }
     assert!(map_objects(&res, BASE, 0).unwrap().is_empty());
+    // The walk stops at the limit: the entry was not looked at more often.
+    let mut seen = 0;
+    assert!(for_each_map_entry(&res, BASE, 2, |_| Ok(seen += 1)).is_err());
+    assert_eq!(seen, MAX_MAP_ENTRIES);
 }
 
 #[test]

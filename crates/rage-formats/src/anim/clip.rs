@@ -876,24 +876,44 @@ fn read_part_list(res: &Resource, clip: u64, anim_ptrs: &[u64]) -> Result<Vec<Cl
     Ok(parts)
 }
 
+/// The most entries a hash map is walked for, over all its buckets. No file
+/// of the games comes near it; a chain that leads back into itself (a damaged
+/// file) would otherwise be followed in every bucket, for billions of entries.
+pub(crate) const MAX_MAP_ENTRIES: usize = 1 << 20;
+
 /// Walks a hash map (bucket pointers, entries chained at +0x10) and calls `f`
-/// with the object pointer (+0x08) of every entry (also a null one).
+/// with the address of every entry. A map of more than [`MAX_MAP_ENTRIES`]
+/// entries is an error.
+pub(crate) fn for_each_map_entry(
+    res: &Resource,
+    buckets: u64,
+    count: u64,
+    mut f: impl FnMut(u64) -> Result<(), ResourceError>,
+) -> Result<(), ResourceError> {
+    let mut walked = 0;
+    for b in 0..count.min(65536) {
+        let mut entry = res.u64(buckets + b * 8)?;
+        while entry != 0 {
+            walked += 1;
+            if walked > MAX_MAP_ENTRIES {
+                return Err(bad("a hash map with more entries than a file holds (a chain that loops?)"));
+            }
+            f(entry)?;
+            entry = res.u64(entry + 0x10)?;
+        }
+    }
+    Ok(())
+}
+
+/// Walks a hash map like [`for_each_map_entry`] and calls `f` with the object
+/// pointer (+0x08) of every entry (also a null one).
 fn for_each_map_object(
     res: &Resource,
     buckets: u64,
     count: u64,
     mut f: impl FnMut(u64) -> Result<(), ResourceError>,
 ) -> Result<(), ResourceError> {
-    for b in 0..count.min(65536) {
-        let mut entry = res.u64(buckets + b * 8)?;
-        let mut guard = 0;
-        while entry != 0 && guard < 100_000 {
-            f(res.u64(entry + 0x08)?)?;
-            entry = res.u64(entry + 0x10)?;
-            guard += 1;
-        }
-    }
-    Ok(())
+    for_each_map_entry(res, buckets, count, |entry| f(res.u64(entry + 0x08)?))
 }
 
 /// Walks a hash map (bucket pointers, entries chained at +0x10) and returns
