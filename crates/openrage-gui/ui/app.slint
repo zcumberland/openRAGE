@@ -4827,6 +4827,8 @@ export component ViewerWindow inherits Window {
         }
         changed has-focus => {
             if (!self.has-focus) {
+                // The release of H does not arrive in a window without the focus.
+                root.hud-hidden = false;
                 root.focus-lost();
             }
         }
