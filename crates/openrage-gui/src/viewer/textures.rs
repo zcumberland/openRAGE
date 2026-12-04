@@ -99,14 +99,29 @@ fn change(state: &SharedState, f: impl FnOnce(&mut openrage_app::models::LoadedM
     Ok(())
 }
 
-/// Shows `loaded` in place of the shown model: its parts stay shown or hidden as they were.
+/// Shows `loaded` in place of the shown model: its parts stay shown or hidden as they were where it has as many
+/// (another detail level can have fewer or more), and so do its materials, with the colours the user gave them.
+/// The rows of the parts list are made anew, since they name the parts by their number.
 pub(super) fn swap_model(st: &mut super::State, loaded: openrage_app::models::LoadedModel) {
     let preview = crate::model_preview(loaded);
+    st.entries = super::part_entries(&preview.loaded);
     if let Content::Model(old) = &st.content
         && let (Ok(old_look), Ok(mut look)) = (old.look.read(), preview.look.write())
-        && old_look.parts.len() == look.parts.len()
     {
-        look.parts.clone_from(&old_look.parts);
+        if old_look.parts.len() == look.parts.len() {
+            look.parts.clone_from(&old_look.parts);
+        }
+        // A colour is kept only where it was changed: a material that gets a texture goes from its
+        // shader's colour to white, and the colour it had before would tint the texture.
+        let untouched = old.loaded.default_look();
+        if old_look.materials.len() == look.materials.len() && untouched.materials.len() == look.materials.len() {
+            for (i, material) in look.materials.iter_mut().enumerate() {
+                material.visible = old_look.materials[i].visible;
+                if old_look.materials[i].tint != untouched.materials[i].tint {
+                    material.tint = old_look.materials[i].tint;
+                }
+            }
+        }
     }
     st.content = Content::Model(Arc::new(preview));
 }

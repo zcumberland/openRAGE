@@ -413,7 +413,14 @@ fn wire_parts(ui: &AppWindow, win: &ViewerWindow, state: &SharedState) {
             Some((_, _, PartEntry::Group(ps))) => ps.clone(),
             None => return,
         };
-        change_look(&st, |look| parts.iter().for_each(|&p| look.parts[p] = on));
+        // A row can outlive its part (a model shown in place of another): such a part is left alone.
+        change_look(&st, |look| {
+            for &p in &parts {
+                if let Some(shown) = look.parts.get_mut(p) {
+                    *shown = on;
+                }
+            }
+        });
         drop(st);
         look_changed(&w, &s, &main);
     });
@@ -958,7 +965,9 @@ fn refresh_lists(win: &ViewerWindow, model: &ModelPreview, entries: &[(String, i
         .map(|(name, level, entry)| {
             let (visible, count) = match entry {
                 PartEntry::Part(p) => (look.parts.get(*p).copied().unwrap_or(false), 0),
-                PartEntry::Group(ps) => (ps.iter().any(|&p| look.parts[p]), ps.len() as i32),
+                PartEntry::Group(ps) => {
+                    (ps.iter().any(|&p| look.parts.get(p).copied().unwrap_or(false)), ps.len() as i32)
+                }
             };
             PartRow { name: name.clone().into(), visible, level: *level, count }
         })
