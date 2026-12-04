@@ -53,16 +53,29 @@ fn norm(p: &str) -> String {
 /// (`..`, a drive or an absolute path, control characters). Packages come from
 /// the internet; a step like that is never what a mod needs.
 fn escaping_path(cmd: &Command) -> Option<&str> {
-    let raw = match cmd {
-        Command::Add { target, .. } | Command::Delete { target } => target,
+    let raw = command_path(cmd)?;
+    let n = norm(raw);
+    (!n.is_empty() && vfs::safe_relative_path(&n).is_none()).then_some(raw)
+}
+
+/// The path of a command if it leads into OpenRAGE's own folder (`.openrage`).
+/// The change journal is kept there: a package that could write into it could
+/// make up changes, and undoing those would write or delete files of its choice.
+fn reserved_path(cmd: &Command) -> Option<&str> {
+    let raw = command_path(cmd)?;
+    norm(raw).split('/').any(|part| part.eq_ignore_ascii_case(rage_mods::overlay::OPENRAGE_FOLDER)).then_some(raw)
+}
+
+/// The path a command works on, as the package wrote it.
+fn command_path(cmd: &Command) -> Option<&str> {
+    match cmd {
+        Command::Add { target, .. } | Command::Delete { target } => Some(target),
         Command::Archive { path, .. }
         | Command::Text { path, .. }
         | Command::Xml { path, .. }
-        | Command::Pso { path, .. } => path,
-        Command::Defragment { .. } => return None,
-    };
-    let n = norm(raw);
-    (!n.is_empty() && vfs::safe_relative_path(&n).is_none()).then_some(raw.as_str())
+        | Command::Pso { path, .. } => Some(path),
+        Command::Defragment { .. } => None,
+    }
 }
 
 fn join(a: &str, b: &str) -> String {
@@ -230,6 +243,13 @@ impl Run<'_> {
                 self.report
                     .blockers
                     .push(format!("\"{raw}\" leaves the game folder; the package is not safe to install"));
+                continue;
+            }
+            if let Some(raw) = reserved_path(cmd) {
+                let folder = rage_mods::overlay::OPENRAGE_FOLDER;
+                self.report.blockers.push(format!(
+                    "\"{raw}\" is in the {folder} folder, which belongs to OpenRAGE; the package is not safe to install"
+                ));
                 continue;
             }
             self.command(cmd, scope)?;
