@@ -474,8 +474,11 @@ impl Rpf7 {
         }
         // `size` comes from the archive: reserve little, inflate no more than it says.
         let mut out = Vec::with_capacity(u64::from(size).min(crate::PREALLOCATE) as usize);
-        DeflateDecoder::new(&data[..]).take(u64::from(size)).read_to_end(&mut out).map_err(|source| {
-            RpfError::Inflate { archive: self.display_path.clone(), entry: self.path_of(id), source }
+        let limit = u64::from(size).min(crate::MAX_UNPACKED);
+        DeflateDecoder::new(&data[..]).take(limit).read_to_end(&mut out).map_err(|source| RpfError::Inflate {
+            archive: self.display_path.clone(),
+            entry: self.path_of(id),
+            source,
         })?;
         Ok(out)
     }

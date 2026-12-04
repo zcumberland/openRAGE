@@ -29,6 +29,9 @@ pub enum ResourceError {
 /// could otherwise exhaust memory (the game's largest are a few hundred MB).
 pub const MAX_PAGES: u64 = 2 << 30;
 
+/// Most bytes reserved ahead for a size a file names; more is taken as the data comes.
+const PREALLOCATE: usize = 64 << 20;
+
 /// Total size described by an RSC7 page flag word: a base page size
 /// (`0x200 << shift`) times a weighted count of pages in nine size buckets.
 pub fn page_size_from_flags(flags: u32) -> usize {
@@ -155,9 +158,11 @@ impl Resource {
         use std::io::Read;
         let (version, flags) = rsc5_header(file).ok_or_else(|| ResourceError::Format("not an RSC5 resource".into()))?;
         let (sys, gfx) = rsc5_sizes(flags);
-        let mut pages = Vec::with_capacity(sys + gfx);
+        // The sizes come from the file (up to 32 GiB together): reserve little,
+        // and inflate no more than a resource can be.
+        let mut pages = Vec::with_capacity((sys + gfx).min(PREALLOCATE));
         flate2::read::ZlibDecoder::new(&file[12..])
-            .take((sys + gfx) as u64)
+            .take(((sys + gfx) as u64).min(MAX_PAGES))
             .read_to_end(&mut pages)
             .map_err(|e| ResourceError::Format(format!("cannot inflate resource: {e}")))?;
         if pages.len() < sys {
@@ -350,6 +355,18 @@ mod tests {
         file.splice(12.., small[12..].iter().copied());
         let err = Resource::from_rsc5(&file).err().unwrap();
         assert!(matches!(err, ResourceError::SizeMismatch { actual: 256, expected } if expected == psys + pgfx));
+    }
+
+    #[test]
+    fn an_rsc5_file_that_names_gigabytes_is_read_for_what_it_holds() {
+        // Every bit of the flags set: almost 32 GiB of system and graphics memory.
+        let (small_flags, small_sys, _) = rsc5_flags_for(256, 0, 0);
+        let mut file = rsc5(2, small_flags, &vec![1; small_sys], &[]);
+        file[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let (sys, gfx) = rsc5_sizes(u32::MAX);
+        assert!(sys as u64 + gfx as u64 > 30 << 30);
+        let err = Resource::from_rsc5(&file).err().unwrap();
+        assert!(matches!(err, ResourceError::SizeMismatch { actual: 256, expected } if expected == sys + gfx));
     }
 
     #[test]
