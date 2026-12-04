@@ -397,3 +397,12 @@ fn folders_nested_deeper_than_the_limit_are_refused() {
     assert_eq!(paths.len(), deepest + 1);
     assert_eq!(corrupt_reason(open(&s, "deeper.rpf", &nested_folders(deepest + 1))), "folders nested too deep");
 }
+
+#[test]
+fn a_packed_file_that_names_gigabytes_is_read_for_what_it_holds() {
+    let s = Scratch::new();
+    let stored = zlib(&b"zeta ".repeat(40));
+    let bytes = package_flat(false, vec![Item::Packed { name: "z.txt", stored, size: 0xFFFF_FFFF }]);
+    let rpf = open(&s, "big.rpf", &bytes).unwrap();
+    assert_eq!(rpf.read(1).unwrap(), b"zeta ".repeat(40));
+}
