@@ -305,6 +305,8 @@ pub struct Rpf9 {
     base: u64,
     /// How many archives it lies in.
     depth: u8,
+    /// See [`Rpf9::shared_archives`]; found on first use.
+    shared: OnceLock<std::collections::HashSet<(u64, u64)>>,
     /// The archive's own table, read on first use.
     native: OnceLock<Option<Arc<NativeArchive>>>,
     /// Filled on first use: finding the entries means reading the archive.
@@ -347,6 +349,7 @@ impl Rpf9 {
             size,
             base: 0,
             depth: 0,
+            shared: OnceLock::new(),
             native: OnceLock::new(),
             entries: Mutex::new(None),
             names: Mutex::new(None),
@@ -416,6 +419,17 @@ impl Rpf9 {
         (self.base + entry.offset, entry.stored)
     }
 
+    /// The places (offset, stored size) of archives inside this one that share bytes with one another.
+    fn shared_archives(&self) -> Result<&std::collections::HashSet<(u64, u64)>, RpfError> {
+        if let Some(shared) = self.shared.get() {
+            return Ok(shared);
+        }
+        let entries = self.entries()?;
+        let archives = entries.iter().filter(|e| self.is_archive(e) && e.stored == e.size);
+        let shared = crate::shared_ranges(archives.map(|e| (e.offset, e.stored)).collect());
+        Ok(self.shared.get_or_init(|| shared))
+    }
+
     /// Opens an archive inside this one.
     pub fn open_child(&self, entry: &Entry) -> Result<Rpf9, RpfError> {
         let display = format!("{}/{}", self.display, self.entry_name(entry));
@@ -425,6 +439,9 @@ impl Rpf9 {
         }
         if self.depth >= crate::MAX_NESTING {
             return Err(RpfError::TooDeep(display));
+        }
+        if self.shared_archives()?.contains(&(entry.offset, entry.stored)) {
+            return Err(RpfError::NotAnArchive(format!("{display} ({})", crate::SHARED)));
         }
         let base = self.base + entry.offset;
         let mut file = File::open(&self.path)?;
@@ -441,6 +458,7 @@ impl Rpf9 {
             size: entry.size,
             base,
             depth: self.depth + 1,
+            shared: OnceLock::new(),
             native: OnceLock::new(),
             entries: Mutex::new(None),
             names: Mutex::new(None),
