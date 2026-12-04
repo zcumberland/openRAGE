@@ -48,6 +48,20 @@ pub struct Journal {
     step: bool,
 }
 
+/// The path of a change as a relative file-system path. Refused: paths that
+/// could leave the folder they are relative to, and OpenRAGE's own folder
+/// (which holds this journal: a file written there could pass for an entry).
+/// Entries are checked again when they are undone, since the journal's files
+/// can be changed from outside.
+fn checked(rel: &str) -> Result<PathBuf> {
+    let safe = vfs::safe_relative_path(rel).with_context(|| format!("{rel}: not a valid relative path"))?;
+    let folder = rage_mods::overlay::OPENRAGE_FOLDER;
+    if rel.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case(folder)) {
+        bail!("{rel}: the {folder} folder belongs to OpenRAGE");
+    }
+    Ok(safe)
+}
+
 impl Journal {
     pub fn new(mods: &Path) -> Self {
         Self { mods: mods.to_owned(), dir: mods.join(".openrage").join("journal"), group: None, step: false }
@@ -152,7 +166,7 @@ impl Journal {
     /// Writes a loose file (relative to the game folder if `in_game`, else to
     /// the mods folder), recording its previous content first.
     pub fn write_file(&self, in_game: bool, rel: &str, data: &[u8], description: &str) -> Result<PathBuf> {
-        let safe = vfs::safe_relative_path(rel).with_context(|| format!("{rel}: not a valid relative path"))?;
+        let safe = checked(rel)?;
         let root = self.root(in_game);
         let path = vfs::find_case_insensitive(&root, rel).unwrap_or_else(|| root.join(safe));
         let previous = path.is_file().then(|| fs::read(&path)).transpose()?;
@@ -166,7 +180,7 @@ impl Journal {
 
     /// Deletes a loose file in the mods folder, keeping its content for undo.
     pub fn delete_file(&self, rel: &str, description: &str) -> Result<()> {
-        vfs::safe_relative_path(rel).with_context(|| format!("{rel}: not a valid relative path"))?;
+        checked(rel)?;
         let path = vfs::find_case_insensitive(&self.mods, rel).filter(|p| p.is_file()).context("no such file")?;
         let previous = fs::read(&path)?;
         // Undo puts it back under the name it had, not the one asked for.
@@ -184,6 +198,10 @@ impl Journal {
         for f in rd.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".txt").and_then(|n| n.parse::<u64>().ok()) else { continue };
+            // Only names this journal writes: undo finds an entry's files by its number.
+            if name != format!("{id:06}.txt") {
+                continue;
+            }
             let text = fs::read_to_string(f.path())?;
             let get =
                 |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or_default().to_owned();
@@ -218,6 +236,7 @@ impl Journal {
     }
 
     fn undo(&self, entry: &Entry) -> Result<()> {
+        checked(&entry.archive).with_context(|| format!("cannot undo \"{}\"", entry.description))?;
         let txt = self.dir.join(format!("{:06}.txt", entry.id));
         let bin = self.dir.join(format!("{:06}.bin", entry.id));
         match entry.kind {
