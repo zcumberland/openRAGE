@@ -277,6 +277,9 @@ fn wire_fly(win: &ViewerWindow, state: &SharedState) {
         {
             let mut st = s.borrow_mut();
             st.fly = None;
+            // The keys held for the camera before are not held for this one.
+            st.orbit.clear();
+            st.timer.stop();
             st.view = crate::axis_view(axis, st.view);
         }
         if let Some(win) = w.upgrade() {
@@ -465,6 +468,7 @@ fn wire_reset_view(win: &ViewerWindow, state: &SharedState) {
         let mut st = s.borrow_mut();
         st.view = View::default();
         st.fly = None;
+        st.orbit.clear();
         st.timer.stop();
         drop(st);
         if let Some(win) = w.upgrade() {
@@ -892,6 +896,9 @@ fn toggle_fly(w: &slint::Weak<ViewerWindow>, state: &Rc<RefCell<State>>) {
         let cam = render::orbit_camera(lo, hi, st.view);
         st.fly = Some(Fly::new(&cam, 2.0 * cam.radius));
     }
+    // While flying, the release of a key goes to the flying camera: a key held when
+    // the camera changed would stay held for the other one, which then keeps turning.
+    st.orbit.clear();
     st.timer.stop();
     let flying = st.fly.is_some();
     let speed = st.fly.as_ref().map(Fly::speed_text).unwrap_or_default();
