@@ -696,16 +696,26 @@ fn change_outfit(w: &slint::Weak<ViewerWindow>, state: &Rc<RefCell<State>>, outf
         s.borrow().outfit_timer.stop();
         let Some(win) = w.upgrade() else { return };
         match result {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                // The textures added to the outfit before belong to the ped, not to the outfit.
+                let added = s.borrow().model().map(|old| textures::added(old)).unwrap_or_default();
+                for (name, dict) in added {
+                    loaded.add_textures(name, dict);
+                }
                 let preview = Arc::new(crate::model_preview(loaded));
                 let entries = part_entries(&preview.loaded);
                 refresh_lists(&win, &preview, &entries);
+                win.set_added_textures(ModelRc::new(VecModel::from(textures::names(&preview))));
                 let clip = {
                     let mut st = s.borrow_mut();
                     st.entries = entries;
                     st.content = Content::Model(preview);
+                    // An outfit comes at its highest level of detail, with a collision of its own.
+                    st.lod = 0;
+                    st.collision = None;
                     st.anim.as_ref().and_then(|a| a.clip)
                 };
+                win.set_lod_level(0);
                 win.set_outfit_status("".into());
                 // The new parts need the clip bound to them again.
                 if let Some(c) = clip {
