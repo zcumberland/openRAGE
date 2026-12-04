@@ -1212,6 +1212,10 @@ export component AppWindow inherits Window {
     in property <color> info-tint: #b8902a;
     in property <string> preview-text;
     in property <image> preview-image;
+    // The picture of the file selected before, kept in view for a moment while the next one loads: without it
+    // the panel went empty between two pictures, which showed as a flash with every click.
+    in property <image> held-image;
+    in property <bool> preview-hold;
     in property <bool> has-image;
     // Model preview: drag to orbit, wheel to zoom.
     in property <bool> model-mode;
@@ -3350,6 +3354,16 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    if root.preview-hold && root.preview-loading && !root.has-image: Image {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height - 16px;
+                        source: root.held-image;
+                        image-fit: contain;
+                        image-rendering: smooth;
+                        opacity: 0.45;
+                    }
                     if !root.has-image && !root.audio-data-mode && root.preview-text == "" && !root.preview-loading && !root.suggest-pending && root.suggestions.length == 0: Text {
                         width: parent.width - 2 * Theme.space-xl;
                         horizontal-alignment: center;
@@ -3358,7 +3372,7 @@ export component AppWindow inherits Window {
                         // After a search without results, say what was looked for.
                         text: root.suggest-title != "" ? root.suggest-title : root.has-selection ? @tr("No preview for this file type") : @tr("Select a file to preview it");
                     }
-                    if root.preview-loading: VerticalLayout {
+                    if root.preview-loading && !root.preview-hold: VerticalLayout {
                         alignment: center;
                         spacing: Theme.space-s;
                         HorizontalLayout {

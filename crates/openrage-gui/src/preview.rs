@@ -240,7 +240,42 @@ fn selection_info(item: &Item) -> Meta {
 }
 
 /// Clears what was showing: it belongs to the row before.
+/// How long the picture of the file selected before stays in view while the next file loads. Most previews
+/// are there sooner, and the panel goes from one picture to the next; a slower one shows the spinner after it.
+const HOLD: Duration = Duration::from_millis(350);
+
+thread_local! {
+    /// Counts the selections that hold a picture, so that the timer of an earlier one lets go of nothing.
+    static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Keeps the picture in view (dimmed) until the next preview is there, or for [`HOLD`] at most. Sounds and
+/// videos are not held: their picture belongs to what plays.
+fn hold_picture(ui: &AppWindow) {
+    let picture = ui.get_has_image() && !ui.get_audio_mode() && !ui.get_video_mode();
+    if !picture && !ui.get_preview_hold() {
+        return;
+    }
+    if picture {
+        ui.set_held_image(ui.get_preview_image());
+    }
+    ui.set_preview_hold(true);
+    let turn = HELD.with(|h| {
+        h.set(h.get() + 1);
+        h.get()
+    });
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(HOLD, move || {
+        if let Some(ui) = weak.upgrade()
+            && HELD.with(std::cell::Cell::get) == turn
+        {
+            ui.set_preview_hold(false);
+        }
+    });
+}
+
 fn reset_preview(ui: &AppWindow) {
+    hold_picture(ui);
     ui.set_preview_loading(false);
     ui.set_preview_text(SharedString::new());
     ui.set_has_image(false);
