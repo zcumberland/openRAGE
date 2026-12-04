@@ -220,6 +220,7 @@ pub fn with_type(name: &str, type_id: u8) -> String {
 
 fn is_relative(path: &str) -> bool {
     path.len() >= 2
+        && crate::is_shallow(path)
         && !path.contains([':', '%'])
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
@@ -358,6 +359,7 @@ fn without_mount(slashes: &str) -> Option<&str> {
 /// Windows filename characters.
 fn is_unsafe_path(path: &str) -> bool {
     path.is_empty()
+        || !crate::is_shallow(path)
         || path.starts_with('/')
         || path.bytes().any(|b| !b.is_ascii_graphic() && b != b' ' || b"<>\"|:*?%{}".contains(&b))
         || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")

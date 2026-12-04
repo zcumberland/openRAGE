@@ -248,3 +248,27 @@ fn a_large_resource_size_is_read_from_the_scattered_header() {
     assert!(matches!(rpf.entry(1).kind, EntryKind::Resource { size: 0x0302_0140, .. }));
     assert_eq!(rpf.entry(1).size(), 0x0302_0140);
 }
+
+/// Folders inside each other, `depth` of them below the root, with one file in the last.
+fn nested_folders(depth: usize) -> Vec<u8> {
+    let mut items = vec![Item::Dir { name: "", first: 1, count: 1 }];
+    for level in 1..=depth {
+        items.push(Item::Dir { name: "d", first: level as u32 + 1, count: 1 });
+    }
+    items.push(file("f.txt", b"deep"));
+    build(&items)
+}
+
+#[test]
+fn folders_nested_deeper_than_the_limit_are_refused() {
+    let s = Scratch::new();
+    let deepest = rage_rpf::MAX_FOLDER_DEPTH;
+    let rpf = s.open("deep.rpf", &nested_folders(deepest)).unwrap();
+    let mut files = Vec::new();
+    rage_rpf::vfs::walk(&rpf, Rpf7::ROOT, "", false, &mut |_, _, path| files.push(path.to_owned()), &mut |_| {});
+    assert_eq!(files.len(), deepest + 1);
+    assert!(files.last().unwrap().ends_with("/d/f.txt"));
+    assert_eq!(corrupt_reason(s.open("deeper.rpf", &nested_folders(deepest + 1))), "folders nested too deep");
+    // The table of a crafted archive can chain many thousands of folders.
+    assert_eq!(corrupt_reason(s.open("abyss.rpf", &nested_folders(50_000))), "folders nested too deep");
+}
