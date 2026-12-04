@@ -98,3 +98,43 @@ fn a_texture_row_is_marked_as_a_texture_and_viewable() {
     assert!(ui.get_image_viewable());
     assert!(!ui.get_entry_selected());
 }
+
+fn picture(side: u32) -> slint::Image {
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side))
+}
+
+#[test]
+fn the_picture_of_the_file_before_stays_in_view_while_the_next_one_loads() {
+    let ui = main_window();
+    ui.set_preview_image(picture(4));
+    ui.set_has_image(true);
+    reset_preview(&ui);
+    assert!(!ui.get_has_image(), "the picture is no longer the selected file's");
+    assert!(ui.get_preview_hold(), "but it is still shown");
+    assert_eq!(ui.get_held_image().size().width, 4);
+    // Another file is selected before the first preview is there: the same picture stays.
+    reset_preview(&ui);
+    assert!(ui.get_preview_hold());
+    assert_eq!(ui.get_held_image().size().width, 4);
+    // The next picture takes its place, and is the one held after it.
+    ui.set_preview_image(picture(8));
+    ui.set_has_image(true);
+    reset_preview(&ui);
+    assert_eq!(ui.get_held_image().size().width, 8);
+}
+
+#[test]
+fn nothing_is_held_without_a_picture_or_for_what_plays() {
+    let ui = main_window();
+    reset_preview(&ui);
+    assert!(!ui.get_preview_hold(), "text and files without a preview leave nothing to hold");
+    // The picture of a sound (its waveform) or of a video belongs to what plays.
+    for playing in [|ui: &crate::AppWindow| ui.set_audio_mode(true), |ui: &crate::AppWindow| ui.set_video_mode(true)] {
+        let ui = main_window();
+        ui.set_preview_image(picture(4));
+        ui.set_has_image(true);
+        playing(&ui);
+        reset_preview(&ui);
+        assert!(!ui.get_preview_hold());
+    }
+}
