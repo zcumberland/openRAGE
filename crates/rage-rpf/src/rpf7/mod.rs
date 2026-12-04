@@ -326,6 +326,8 @@ pub struct Rpf7 {
     size: u64,
     encryption: Encryption,
     entries: Vec<Entry>,
+    /// The places (offset, size) of archives inside this one that share bytes with one another.
+    shared: std::collections::HashSet<(u64, u64)>,
     /// 0 for a file on disk, 1 for an archive inside it, and so on.
     depth: u8,
 }
@@ -351,7 +353,12 @@ impl Rpf7 {
         let src =
             TocSource { file: &file, base, size, display_path: &display_path, name: &name, keys: keys.as_deref() };
         let (entries, encryption) = src.read_entries()?;
-        Ok(Self { file, keys, name, display_path, base, size, encryption, entries, depth })
+        let archives = entries.iter().filter(|e| e.is_archive()).filter_map(|e| match e.kind {
+            EntryKind::Binary { offset, stored_size: 0, size, .. } => Some((offset, u64::from(size))),
+            _ => None,
+        });
+        let shared = crate::shared_ranges(archives.collect());
+        Ok(Self { file, keys, name, display_path, base, size, encryption, entries, shared, depth })
     }
 
     pub fn name(&self) -> &str {
@@ -563,6 +570,9 @@ impl Rpf7 {
         let inside = offset > 0 && offset.checked_add(u64::from(size)).is_some_and(|end| end <= self.size);
         if !entry.is_archive() || !inside {
             return Err(RpfError::NotAnArchive(self.path_of(id)));
+        }
+        if self.shared.contains(&(offset, u64::from(size))) {
+            return Err(RpfError::NotAnArchive(format!("{} ({})", self.path_of(id), crate::SHARED)));
         }
         if self.depth >= crate::MAX_NESTING {
             return Err(RpfError::TooDeep(format!("{}/{}", self.display_path, self.path_of(id))));

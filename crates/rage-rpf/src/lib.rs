@@ -50,6 +50,40 @@ pub(crate) fn is_shallow(path: &str) -> bool {
     path.bytes().filter(|b| matches!(b, b'/' | b'\\')).count() <= MAX_FOLDER_DEPTH
 }
 
+/// Of the byte ranges (start, length) of the archives inside one archive,
+/// those that share bytes with another of them.
+///
+/// A real archive keeps each archive inside it in a place of its own. A
+/// crafted one can list the same small archive a thousand times, and do so
+/// again inside it, level after level: walking it would open a thousand to
+/// the sixteenth archives from a file of a few hundred KiB. An archive that
+/// shares its bytes is therefore not opened ([`RpfError::NotAnArchive`]),
+/// which leaves at most as many archives to open as fit into the file.
+pub(crate) fn shared_ranges(mut ranges: Vec<(u64, u64)>) -> std::collections::HashSet<(u64, u64)> {
+    ranges.retain(|&(_, len)| len > 0);
+    ranges.sort_unstable();
+    let mut shared = std::collections::HashSet::new();
+    // The range seen so far that reaches furthest.
+    let mut furthest: Option<(u64, u64)> = None;
+    for range in ranges {
+        let end = range.0.saturating_add(range.1);
+        match furthest {
+            Some(before) if range.0 < before.0.saturating_add(before.1) => {
+                shared.insert(before);
+                shared.insert(range);
+                if end > before.0.saturating_add(before.1) {
+                    furthest = Some(range);
+                }
+            }
+            _ => furthest = Some(range),
+        }
+    }
+    shared
+}
+
+/// The reason given for an archive that [`shared_ranges`] lists.
+pub(crate) const SHARED: &str = "shares its data with another archive";
+
 /// Most bytes one entry may unpack to. The largest files of the games are a
 /// few hundred MB; the limit keeps a crafted entry from exhausting memory.
 pub const MAX_UNPACKED: u64 = 2 << 30;
@@ -100,5 +134,33 @@ mod depth_tests {
         assert!(is_shallow(&folders(MAX_FOLDER_DEPTH)));
         assert!(!is_shallow(&folders(MAX_FOLDER_DEPTH + 1)));
         assert!(!is_shallow(&folders(MAX_FOLDER_DEPTH + 1).replace('/', "\\")));
+    }
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::shared_ranges;
+
+    fn shared(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut out: Vec<_> = shared_ranges(ranges.to_vec()).into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn archives_in_places_of_their_own_share_nothing() {
+        assert!(shared(&[]).is_empty());
+        assert!(shared(&[(512, 512), (1024, 512), (0, 512)]).is_empty(), "side by side");
+        assert!(shared(&[(512, 0), (512, 0), (512, 100)]).is_empty(), "empty entries are no archives");
+    }
+
+    #[test]
+    fn the_same_place_twice_and_overlapping_places_are_shared() {
+        assert_eq!(shared(&[(512, 512), (512, 512)]), [(512, 512)]);
+        assert_eq!(shared(&[(512, 512), (1023, 10), (2048, 8)]), [(512, 512), (1023, 10)]);
+        // One archive around two others that do not touch each other.
+        assert_eq!(shared(&[(600, 10), (512, 1000), (700, 10), (4096, 1)]), [(512, 1000), (600, 10), (700, 10)]);
+        // Ends beyond what a number holds do not wrap around.
+        assert_eq!(shared(&[(u64::MAX - 8, 100), (u64::MAX - 4, 100)]), [(u64::MAX - 8, 100), (u64::MAX - 4, 100)]);
     }
 }
