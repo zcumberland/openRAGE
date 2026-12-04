@@ -99,9 +99,12 @@ fn change(state: &SharedState, f: impl FnOnce(&mut openrage_app::models::LoadedM
     Ok(())
 }
 
-/// Shows `loaded` in place of the shown model: its parts stay shown or hidden as they were.
+/// Shows `loaded` in place of the shown model: its parts stay shown or hidden as they were where it has as many
+/// (another detail level can have fewer or more). The rows of the parts list are made anew, since they name the
+/// parts by their number.
 pub(super) fn swap_model(st: &mut super::State, loaded: openrage_app::models::LoadedModel) {
     let preview = crate::model_preview(loaded);
+    st.entries = super::part_entries(&preview.loaded);
     if let Content::Model(old) = &st.content
         && let (Ok(old_look), Ok(mut look)) = (old.look.read(), preview.look.write())
         && old_look.parts.len() == look.parts.len()

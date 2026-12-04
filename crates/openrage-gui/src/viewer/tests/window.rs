@@ -190,3 +190,39 @@ fn a_material_colour_is_reset_to_its_default() {
     assert_eq!(preview.look.read().unwrap().materials[0].tint, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(h.win.get_materials().row_data(0).unwrap().color, slint::Color::from_rgb_u8(128, 128, 128));
 }
+
+#[test]
+fn a_model_shown_in_place_of_another_gets_its_own_rows() {
+    let (h, _) = wired_model();
+    let parts = h.state.borrow().entries.len();
+    // Another detail level, or another outfit, can have fewer parts than the model it replaces.
+    let fewer = model(&[("body", "")], Vec::new(), None);
+    textures::swap_model(&mut h.state.borrow_mut(), fewer.loaded.clone());
+    assert!(parts > 1);
+    assert_eq!(h.state.borrow().entries.len(), 1, "the rows name the parts of the new model");
+    for row in 0..parts as i32 {
+        h.win.invoke_part_toggled(row, false);
+    }
+    let st = h.state.borrow();
+    let Content::Model(shown) = &st.content else { panic!("a model is shown") };
+    assert_eq!(shown.look.read().unwrap().parts, [false]);
+}
+
+#[test]
+fn rows_of_parts_the_model_no_longer_has_are_left_alone() {
+    let (h, _) = wired_model();
+    let grouped = model(&[("wheel_a", "Wheels"), ("wheel_b", "Wheels"), ("body", "")], Vec::new(), None);
+    let rows = part_entries(&grouped.loaded);
+    let fewer = model(&[("body", "")], Vec::new(), None);
+    {
+        let mut st = h.state.borrow_mut();
+        st.content = Content::Model(std::sync::Arc::clone(&fewer));
+        st.entries = rows.clone();
+    }
+    for row in 0..rows.len() as i32 {
+        h.win.invoke_part_toggled(row, false);
+    }
+    refresh_lists(&h.win, &fewer, &rows);
+    assert_eq!(fewer.look.read().unwrap().parts, [false], "only the part that exists is changed");
+    assert_eq!(h.win.get_parts().row_count(), rows.len());
+}
