@@ -23,6 +23,29 @@ pub struct ExtractSummary {
     pub cancelled: bool,
 }
 
+/// Writes the content of one entry to `rel` below `out`. An entry that cannot
+/// be read, whose name is no usable path, or that cannot be written is noted
+/// in the summary's failures: one bad entry does not end an extraction.
+pub(crate) fn write_or_note(out: &Path, rel: &str, data: Result<Vec<u8>, String>, s: &mut ExtractSummary) {
+    let written = data.and_then(|data| {
+        let safe = vfs::safe_relative_path(rel).ok_or_else(|| format!("{rel}: unsafe path skipped"))?;
+        let target = out.join(safe);
+        let io = |e: std::io::Error| format!("{rel}: {e}");
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io)?;
+        }
+        fs::write(&target, &data).map_err(io)?;
+        Ok(data.len() as u64)
+    });
+    match written {
+        Ok(bytes) => {
+            s.files += 1;
+            s.bytes += bytes;
+        }
+        Err(failure) => s.failures.push(failure),
+    }
+}
+
 /// Extracts from a Red Dead Redemption 2 archive into `out`: one file
 /// (`file`), or everything below folder `dir` including nested archives,
 /// which become folders. Files are written decrypted and decompressed
@@ -38,21 +61,10 @@ pub fn extract_rpf8(
 ) -> Result<ExtractSummary> {
     let mut summary = ExtractSummary { target: out.to_path_buf(), ..Default::default() };
     let mut write = |rpf: &rage_rpf::Rpf8, i: usize, rel: &str, s: &mut ExtractSummary| -> Result<()> {
-        let target = out.join(vfs::safe_relative_path(rel).with_context(|| format!("unsafe path {rel}"))?);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let entry = &rpf.entries().expect("entries")[i];
         // Resources as RSC8 files (header and pages), so they can be put back.
         let data = if entry.is_resource { rpf.resource_file(entry) } else { rpf.read(entry) };
-        match data {
-            Ok(data) => {
-                fs::write(&target, &data)?;
-                s.files += 1;
-                s.bytes += data.len() as u64;
-            }
-            Err(e) => s.failures.push(e.to_string()),
-        }
+        write_or_note(out, rel, data.map_err(|e| e.to_string()), s);
         progress(s, rel);
         Ok(())
     };
