@@ -1,7 +1,8 @@
 //! OpenRAGE graphical explorer.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
-// Slint's generated code allows `unsafe` for itself; our own code may not use it.
+// Slint's generated code allows `unsafe` for itself; our own code may not use it
+// (one exception: `backend::draw_menus_in_window`, which sets an environment variable).
 #![deny(unsafe_code)]
 
 mod about;
@@ -175,6 +176,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
 }
 
 fn main() -> anyhow::Result<()> {
+    backend::draw_menus_in_window();
     backend::prefer_file_drops(Config::load().x11_for_drops.unwrap_or(false));
     let ui = AppWindow::new()?;
     // Wayland shows a window's icon only through its app id and the desktop
