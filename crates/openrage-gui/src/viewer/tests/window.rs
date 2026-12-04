@@ -190,3 +190,26 @@ fn a_material_colour_is_reset_to_its_default() {
     assert_eq!(preview.look.read().unwrap().materials[0].tint, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(h.win.get_materials().row_data(0).unwrap().color, slint::Color::from_rgb_u8(128, 128, 128));
 }
+
+#[test]
+fn shift_ctrl_alt_and_caps_lock_are_no_commands_and_move_nothing() {
+    use slint::platform::Key;
+    let (h, _) = wired_model();
+    wire_orbit(&h.win, &h.state);
+    wire_fly(&h.win, &h.state);
+    wire_reset_view(&h.win, &h.state);
+    h.win.invoke_orbit(50.0, 50.0);
+    let turned = view(&h);
+    // Slint reports these keys as the control characters Ctrl would make of P, Q, R, T and W.
+    for key in [Key::Shift, Key::Control, Key::Alt, Key::CapsLock, Key::Meta] {
+        let text = slint::SharedString::from(char::from(key));
+        h.win.invoke_key_down(text.clone(), false);
+        assert!(!h.state.borrow().timer.running(), "{key:?} holds no movement key");
+        h.win.invoke_key_up(text, false);
+        assert_eq!((view(&h).yaw, view(&h).pitch, view(&h).zoom), (turned.yaw, turned.pitch, turned.zoom), "{key:?}");
+        assert!(!h.win.get_fly_mode(), "{key:?}");
+    }
+    h.win.invoke_key_down("w".into(), false);
+    assert!(h.state.borrow().timer.running(), "the letters themselves still move the camera");
+    h.win.invoke_key_up("w".into(), false);
+}

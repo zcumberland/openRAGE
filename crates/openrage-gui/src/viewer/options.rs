@@ -46,9 +46,33 @@ pub fn is_move_key(key: &str) -> bool {
     matches!(key, "w" | "a" | "s" | "d" | "q" | "e" | "8" | "2" | "4" | "6")
 }
 
-/// A key as the lower-case letter it stands for (Ctrl turns letters into control characters).
+/// The keys Slint reports as a control character of their own (Shift is U+0010, Ctrl U+0011, Alt U+0012, …).
+/// The same characters are what Ctrl turns P to X into, so they cannot be told from those letters; with the
+/// window system used here a letter held with Ctrl arrives as the letter, and these are always the keys.
+const NAMED_KEYS: [slint::platform::Key; 12] = {
+    use slint::platform::Key;
+    [
+        Key::Backspace,
+        Key::Tab,
+        Key::Return,
+        Key::Shift,
+        Key::ShiftR,
+        Key::Control,
+        Key::ControlR,
+        Key::Alt,
+        Key::AltGr,
+        Key::CapsLock,
+        Key::Meta,
+        Key::MetaR,
+    ]
+};
+
+/// A key as the lower-case letter it stands for (Ctrl turns letters into control characters). The keys that
+/// are control characters themselves ([`NAMED_KEYS`]) stay what they are: holding Shift to move faster, or
+/// Ctrl to move slower, is not the letter P or Q.
 pub fn normalize(text: &str) -> String {
     match text.chars().next() {
+        Some(c) if text.chars().count() == 1 && NAMED_KEYS.iter().any(|k| char::from(*k) == c) => text.to_owned(),
         Some(c) if text.chars().count() == 1 && (c as u32) >= 1 && (c as u32) <= 26 => {
             char::from(b'a' + c as u8 - 1).to_string()
         }
@@ -360,9 +384,27 @@ mod tests {
 
     #[test]
     fn control_characters_are_the_letters_ctrl_was_held_with() {
-        assert_eq!(normalize("\u{17}"), "w");
+        assert_eq!(normalize("\u{1}"), "a");
+        assert_eq!(normalize("\u{5}"), "e");
         assert_eq!(normalize("W"), "w");
         assert_eq!(normalize("8"), "8");
+    }
+
+    #[test]
+    fn shift_ctrl_alt_and_the_like_are_no_letters() {
+        use slint::platform::Key;
+        let keys = [Key::Shift, Key::ShiftR, Key::Control, Key::ControlR, Key::Alt, Key::AltGr, Key::CapsLock];
+        for key in keys.into_iter().chain([Key::Meta, Key::MetaR, Key::Tab, Key::Backspace, Key::Return]) {
+            let text = String::from(char::from(key));
+            let normal = normalize(&text);
+            assert_eq!(normal, text, "{key:?} stays the key it is");
+            assert_eq!(command(&normal), None, "{key:?} is no command");
+            assert!(!is_move_key(&normal), "{key:?} does not move the camera");
+        }
+        // The letters whose control characters those keys share still work as letters.
+        for letter in ["p", "q", "r", "s", "t", "w"] {
+            assert!(command(letter).is_some() || is_move_key(letter), "{letter}");
+        }
     }
 
     #[test]
