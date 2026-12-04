@@ -296,3 +296,24 @@ fn a_key_held_when_the_camera_changes_is_not_held_for_the_other_camera() {
         assert!(!held(&h));
     }
 }
+
+#[test]
+fn a_texture_file_added_again_takes_the_place_of_the_one_before() {
+    let (h, _) = wired_model();
+    let dir = std::env::temp_dir().join(format!("openrage-viewer-textures-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    let (first, second) = (dir.join("paint.dds"), dir.join("other").join("paint.dds"));
+    for path in [&first, &second] {
+        std::fs::write(path, rage_formats::dds::to_dds(&texture("paint"))).unwrap();
+    }
+    let weak = h.win.as_weak();
+    let listed = |h: &Harness| h.win.get_added_textures().iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    textures::add(&weak, &h.state, &first);
+    textures::add(&weak, &h.state, &first);
+    textures::add(&weak, &h.state, &second);
+    assert_eq!(listed(&h), ["paint.dds"], "one row for one name");
+    assert_eq!(h.win.get_texture_status(), "Added paint.dds");
+    textures::remove(&weak, &h.state, "paint.dds");
+    assert!(listed(&h).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

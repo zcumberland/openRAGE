@@ -68,7 +68,12 @@ pub fn add(w: &slint::Weak<ViewerWindow>, state: &SharedState, path: &Path) {
         if dict.textures.is_empty() {
             bail!("{name} holds no textures");
         }
-        change(state, |m| m.add_textures(added_name(&name), dict))
+        // A file added again, or another of the same name, takes the place of the one before:
+        // the list names them by their file name, and "remove" could not tell two apart.
+        change(state, |m| {
+            m.remove_added_textures(&added_name(&name));
+            m.add_textures(added_name(&name), dict);
+        })
     });
     finish(w, state, result.map(|()| format!("Added {name}")));
 }
