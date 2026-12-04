@@ -376,3 +376,24 @@ fn a_file_object_is_shared_between_reads() {
     assert_eq!(archive.read(1).unwrap(), b"alpha");
     assert_eq!(handle.join().unwrap(), b"alpha");
 }
+
+/// An RPF2 package of folders inside each other, `depth` of them below the root, with one file in the last.
+fn nested_folders(depth: usize) -> Vec<u8> {
+    let mut items = vec![Item::Dir { name: "", first: 1, count: 1 }];
+    for level in 1..=depth {
+        items.push(Item::Dir { name: "d", first: level as u32 + 1, count: 1 });
+    }
+    items.push(Item::File { name: "f", data: b"deep".to_vec() });
+    package(false, &items)
+}
+
+#[test]
+fn folders_nested_deeper_than_the_limit_are_refused() {
+    let s = Scratch::new();
+    let deepest = rage_rpf::MAX_FOLDER_DEPTH;
+    let archive = open(&s, "deep.rpf", &nested_folders(deepest)).unwrap();
+    let mut paths = Vec::new();
+    vfs::walk_gta4(&archive, Gta4Archive::ROOT, "", &mut |_, path| paths.push(path.to_owned()));
+    assert_eq!(paths.len(), deepest + 1);
+    assert_eq!(corrupt_reason(open(&s, "deeper.rpf", &nested_folders(deepest + 1))), "folders nested too deep");
+}

@@ -489,7 +489,7 @@ impl Rpf8 {
         let platform = self.header.platform;
         if let Some(entries) = &mut self.entries {
             for e in entries.iter_mut().filter(|e| e.path.is_none()) {
-                e.path = names.name_for(e, platform);
+                e.path = names.name_for(e, platform).filter(|path| crate::is_shallow(path));
             }
         }
         self.names = Some(names);
@@ -797,6 +797,10 @@ pub fn parse_resource_file(file: &[u8]) -> Option<rage_resource::Resource> {
 fn apply_names(entries: &mut [Entry], names: &[u8], platform: char) {
     for name in names.split(|&b| b == 0).filter(|n| !n.is_empty()) {
         let Ok(name) = std::str::from_utf8(name) else { continue };
+        // A path of more folders than any walk follows stays a hash.
+        if !crate::is_shallow(name) {
+            continue;
+        }
         let (hash, ext) = path_hash(name, platform);
         if let Some(e) = entries.iter_mut().find(|e| e.hash == hash && (e.ext_id == ext || ext == 0xFF)) {
             e.path = Some(name.replace('\\', "/"));
