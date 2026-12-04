@@ -37,16 +37,22 @@ pub struct Backup {
 
 impl Backup {
     /// Undoes the commit this backup was taken for. Refuses if the file was
-    /// changed again since (its length differs from `new_len`).
+    /// changed again since: its length is neither `new_len` nor, for a commit
+    /// that failed and was rolled back (or never wrote), `old_len`.
     pub fn restore(&self, path: &Path) -> Result<(), RpfError> {
         let mut f = OpenOptions::new().read(true).write(true).open(path)?;
         let len = f.metadata()?.len();
-        if len != self.new_len {
+        if len != self.new_len && len != self.old_len {
             return Err(RpfError::CorruptToc {
                 archive: path.display().to_string(),
                 reason: format!("archive changed since (length {len}, expected {})", self.new_len),
             });
         }
+        self.roll_back(&mut f)
+    }
+
+    /// Puts the start of the file and its length back as they were.
+    fn roll_back(&self, f: &mut File) -> Result<(), RpfError> {
         f.seek(SeekFrom::Start(0))?;
         f.write_all(&self.region)?;
         f.set_len(self.old_len)?;
@@ -239,7 +245,16 @@ impl ArchiveEditor {
         let backup = Backup { old_len, new_len: cursor, region };
         before_write(&backup)?;
 
-        let appended = write_archive(&mut f, &writes, &table, cursor)?;
+        // The backup is recorded by now. A write that fails half way (a full
+        // disk) would leave the file at a length the backup does not know, and
+        // undo would refuse it and every change before it: put the file back.
+        let appended = match write_archive(&mut f, &writes, &table, cursor) {
+            Ok(appended) => appended,
+            Err(e) => {
+                let _ = backup.roll_back(&mut f);
+                return Err(e);
+            }
+        };
         Ok(CommitStats { changed: true, appended, relocated, new_len: cursor })
     }
 
