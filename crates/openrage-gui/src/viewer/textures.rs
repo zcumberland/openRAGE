@@ -12,7 +12,7 @@ use rage_resource::Resource;
 use super::{Content, SharedState, refresh_lists};
 use crate::{ModelPreview, ViewerWindow};
 
-/// Reads a `.ytd` of GTA V, GTA IV or RDR2, or a `.dds` (one texture named like the file).
+/// Reads a `.ytd` of GTA V, GTA IV or RDR2, a `.#td` extracted from GTA VI, or a `.dds` (one texture named like the file).
 pub fn read_file(path: &Path) -> Result<TextureDictionary> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -21,8 +21,8 @@ pub fn read_file(path: &Path) -> Result<TextureDictionary> {
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("texture");
             Ok(single(rage_formats::dds::from_dds(name, &bytes).map_err(|e| anyhow::anyhow!("{e}"))?))
         }
-        "ytd" => dictionary(&bytes),
-        _ => bail!("only .ytd and .dds files can be added"),
+        "ytd" | "#td" => dictionary(&bytes),
+        _ => bail!("only .ytd, .#td and .dds files can be added"),
     }
 }
 
@@ -32,6 +32,9 @@ fn dictionary(bytes: &[u8]) -> Result<TextureDictionary> {
     }
     if let Ok(res) = Resource::from_rsc5(bytes) {
         return Ok(rage_formats::ytd::parse_gta4(&res)?);
+    }
+    if let Some(dict) = openrage_app::textures::gta6_dictionary_file(bytes) {
+        return dict;
     }
     let res = rage_rpf::rpf8::parse_resource_file(bytes).context("not a texture dictionary of a RAGE game")?;
     Ok(rage_formats::ytd::parse_rdr2(&res)?)
@@ -53,7 +56,7 @@ fn single(texture: Texture) -> TextureDictionary {
 pub fn pick_and_add(w: &slint::Weak<ViewerWindow>, state: &SharedState) {
     let Some(path) = rfd::FileDialog::new()
         .set_title("Add textures to the model")
-        .add_filter("Textures", &["ytd", "dds"])
+        .add_filter("Textures", &["ytd", "#td", "dds"])
         .pick_file()
     else {
         return;

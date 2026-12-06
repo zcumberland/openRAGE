@@ -87,8 +87,8 @@ fn convert_textures(ctx: &Context, format: TextureFormat, path: &Path, vpath: &s
     Ok(dict.textures.iter().filter_map(|t| write_texture(&folder, t, format).err()).collect())
 }
 
-/// The metadata file as XML. GTA VI resources lose their layout when
-/// extracted, so they are read from the archive again.
+/// The metadata file as XML. A GTA VI file is read from the game again rather than from the extracted
+/// file, as its models are, which need the archives around them.
 fn load_xml(ctx: &Context, path: &Path, vpath: &str) -> Result<Xml> {
     match ctx.game {
         Game::Gta6 => metadata::load(&ctx.source.game_dir, ctx.source.keys.clone(), vpath),

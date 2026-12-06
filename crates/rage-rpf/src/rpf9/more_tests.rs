@@ -341,3 +341,17 @@ fn the_extension_of_a_head_comes_from_a_magic_or_the_kind_of_text() {
     assert_eq!(extension_of(b""), None);
     assert_eq!(extension_of(b"\xEF\xBB\xBF"), None);
 }
+
+#[test]
+fn a_resource_file_is_read_back_as_its_two_parts() {
+    // Flags carry more than the sizes in their low and high bits; the parts are 0x20 and 0x10 bytes.
+    let mut file = resource_file_header(7, 0x8000_0025, 0x0000_0013).to_vec();
+    file.extend([1u8; 0x20]);
+    file.extend([2u8; 0x10]);
+    let read = parse_resource_file(&file).expect("a resource file");
+    assert_eq!((read.type_id, read.system, read.graphics), (7, vec![1u8; 0x20], vec![2u8; 0x10]));
+    assert_eq!(parse_resource_file(&file[..file.len() - 1]), None, "cut off");
+    file[0] = b'X';
+    assert_eq!(parse_resource_file(&file), None, "another file");
+    assert_eq!(parse_resource_file(b"ORR9"), None);
+}

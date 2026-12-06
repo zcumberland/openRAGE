@@ -827,13 +827,41 @@ fn load_model(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str) -> Resu
         Node::Gta4File(archive, id) => load_gta4(&archive, id),
         Node::Rpf9File(rpf, i) => load_gta6(game_dir, &rpf, i, vpath),
         Node::ArchiveFile(rpf, id) => load_gta5(game_dir, keys, &rpf, id),
+        Node::PlainFile(file) => {
+            let parts = crate::rpf9::resource_file(&file);
+            let (system, graphics) = parts.with_context(|| format!("{vpath} is not a file inside an archive"))?;
+            load_gta6_file(game_dir, vpath, system, &graphics)
+        }
         _ => bail!("{vpath} is not a file inside an archive"),
     }
 }
 
-fn gta6_collision(rpf: &rage_rpf::Rpf9, i: usize) -> Result<LoadedModel> {
-    let (system, _) = crate::rpf9::resource(rpf, i)?;
-    let (collision, stats) = rage_formats::bn6::parse(&system)?;
+/// A GTA VI model, collision or navigation mesh extracted to a file of its own. Its textures come from the
+/// game's pools if `game_dir` has them; what the archive around it gave (a skeleton to wear, a skin) is not there.
+fn load_gta6_file(game_dir: &Path, vpath: &str, system: Vec<u8>, graphics: &[u8]) -> Result<LoadedModel> {
+    let lower = vpath.to_ascii_lowercase();
+    if lower.ends_with(".#bn") {
+        return gta6_collision(&system);
+    }
+    if lower.ends_with(".#nv") {
+        return gta6_nav_mesh(system);
+    }
+    let drawables = crate::gta6_models::named(rage_formats::drawable6::parse(&system, graphics)?);
+    let textures = crate::gta6_textures::for_drawables(game_dir, &drawables);
+    let skeleton = match drawables.as_slice() {
+        [(_, d)] => d.skeleton.clone(),
+        _ => None,
+    };
+    let mut model = LoadedModel::from_drawables(drawables);
+    model.skeleton = skeleton;
+    if let Some(textures) = textures {
+        model.add_textures("texture pools".to_owned(), textures);
+    }
+    Ok(model)
+}
+
+fn gta6_collision(system: &[u8]) -> Result<LoadedModel> {
+    let (collision, stats) = rage_formats::bn6::parse(system)?;
     for material in stats.materials {
         let label = format!("Material {material:04x}");
         let color = material_color(&label, material as u8);
@@ -843,8 +871,8 @@ fn gta6_collision(rpf: &rage_rpf::Rpf9, i: usize) -> Result<LoadedModel> {
     Ok(LoadedModel::from_drawables(vec![("collision".to_owned(), collision)]))
 }
 
-fn gta6_nav_mesh(rpf: &rage_rpf::Rpf9, i: usize) -> Result<LoadedModel> {
-    let (mesh, _) = rage_formats::paths::parse_nv6(crate::rpf9::resource(rpf, i)?.0)?;
+fn gta6_nav_mesh(system: Vec<u8>) -> Result<LoadedModel> {
+    let (mesh, _) = rage_formats::paths::parse_nv6(system)?;
     Ok(LoadedModel::from_drawables(vec![("nav mesh".to_owned(), mesh)]))
 }
 
@@ -861,10 +889,10 @@ fn load_gta6(game_dir: &Path, rpf: &rage_rpf::Rpf9, i: usize, vpath: &str) -> Re
         return load_model(game_dir, None, &found);
     }
     if lower.ends_with(".#bn") {
-        return gta6_collision(rpf, i);
+        return gta6_collision(&crate::rpf9::resource(rpf, i)?.0);
     }
     if lower.ends_with(".#nv") {
-        return gta6_nav_mesh(rpf, i);
+        return gta6_nav_mesh(crate::rpf9::resource(rpf, i)?.0);
     }
     // A base skeleton has no body of its own: show the person or animal.
     if let Some(whole) = crate::gta6_models::assemble(game_dir, vpath) {
