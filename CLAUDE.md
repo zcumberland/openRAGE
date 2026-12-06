@@ -62,6 +62,33 @@ A new dependency must pass `cargo deny check licenses`.
 - Pull requests use `.github/pull_request_template.md` and target `develop`; `main` only takes releases.
 - One change per pull request.
 
+### Pull request descriptions can be pasted upstream
+
+The user sends changes upstream himself, by copying the pull request's title and description. Write every
+new one so that it can be pasted there as it is:
+
+- Bring the branch up to `develop` before opening the pull request, so it merges without conflicts.
+- The title and everything from `## What does this change?` to the end of `## Checklist` must make sense to
+  a reader who knows only upstream: no numbers of this fork's issues or pull requests (the same number is
+  something else upstream), no `bench`, no word about the fork or its workflow. Name another change by its
+  title, not its number.
+- Say what was tested, on which system, and what was not tested. Describe a known failure in words
+  ("fails on `develop` as well: …"), not by a fork issue number.
+- Everything that belongs to this fork goes below the checklist, in a last section that is left out when
+  pasting:
+
+  ```markdown
+  ---
+  ## Fork notes (not for upstream)
+
+  Fixes #123
+  - merged into `bench` on …
+  - replaces #45
+  ```
+
+- A change that only makes sense on this fork (this file, the workflow) says "Fork only: not for upstream"
+  in the first line of its description.
+
 ## Never commit
 
 Game files, executables, encryption keys, extracted assets, or code decompiled from a game or a closed-source
