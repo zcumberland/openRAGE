@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 mod entry;
 mod hit;
-mod image;
+pub(crate) mod image;
 
 const MAX_TEXT_BYTES: usize = 192 * 1024;
 const MAX_TEXT_LINES: usize = 4000;
@@ -109,6 +109,7 @@ enum SpecialPreview {
 pub(crate) fn select_row(ui: &AppWindow, row: usize) {
     marks::drop_marks(ui);
     let Some(sel) = with_app(|a| select_state(a, row)) else { return };
+    groups::show_selection(ui);
     mark_selected(ui, row, &sel.item);
     let info = if sel.search { base_info(&sel.item) } else { selection_info(&sel.item) };
     set_info(ui, &sel.item.name, &sel.vpath, &info, badges::icon(&sel.item.name, sel.item.kind));
@@ -147,7 +148,7 @@ fn virtual_source(
     game_dir.clone().map(|game_dir| PreviewSource::Virtual { game_dir, vpath, query, overlay })
 }
 
-fn preview_source(
+pub(crate) fn preview_source(
     listing: &Listing,
     item: &Item,
     idx: usize,
@@ -164,9 +165,10 @@ fn preview_source(
         (Location::Changes { .. }, _) => virtual_source(game_dir, item.vpath.clone().unwrap_or_default(), None, true),
         (Location::Search { query, .. }, _) => {
             let vpath = item.vpath.clone().unwrap_or_default();
-            let query = (item.info == legend::HIT_TEXT).then(|| match rage_index::parse_hash(query) {
+            let text = rage_index::Query::parse(query).text;
+            let query = (item.info == legend::HIT_TEXT).then(|| match rage_index::parse_hash(&text) {
                 Some(h) => format!("0x{h:08X}"),
-                None => query.clone(),
+                None => text,
             });
             virtual_source(game_dir, vpath, query, overlay)
         }
@@ -239,8 +241,8 @@ fn selection_info(item: &Item) -> Meta {
     info
 }
 
-/// Clears what was showing: it belongs to the row before.
-fn reset_preview(ui: &AppWindow) {
+/// Clears what was showing: it belongs to the row (or folder) before.
+pub(crate) fn reset_preview(ui: &AppWindow) {
     ui.set_preview_loading(false);
     ui.set_preview_text(SharedString::new());
     ui.set_has_image(false);
@@ -650,10 +652,18 @@ pub(crate) fn load_preview(source: PreviewSource, keys: Option<Arc<GtaVKeys>>) -
         PreviewSource::Texture(dict, idx) => image::texture_preview(&dict, idx),
         other => match image::dictionary_preview(other) {
             Ok(shown) => shown,
-            Err(other) => {
-                let (meta, body) = load_preview_text(other, keys);
-                (meta, body, None)
-            }
+            Err(other) => match image::picture_preview(other) {
+                Ok(shown) => shown,
+                Err(other) => {
+                    // A program shows its icon above what else is known about it.
+                    let icon = image::program_icon(&other);
+                    let (mut meta, body) = load_preview_text(other, keys);
+                    if icon.is_some() {
+                        meta.insert(0, kv("Icon", "the program's own"));
+                    }
+                    (meta, body, icon)
+                }
+            },
         },
     }
 }
@@ -674,8 +684,16 @@ fn load_found(found: Found, keys: Option<Arc<GtaVKeys>>) -> (Meta, String, Optio
     (meta, body, image)
 }
 
-/// Returns (metadata, preview body).
+/// Returns (metadata, preview body). A file that cannot be read shows an "Error" row, which is logged too.
 pub(crate) fn load_preview_text(source: PreviewSource, keys: Option<Arc<GtaVKeys>>) -> (Meta, String) {
+    let (meta, body) = preview_text(source, keys);
+    for (_, error) in meta.iter().filter(|(key, _)| key == "Error") {
+        log::warn!("Preview: {error}");
+    }
+    (meta, body)
+}
+
+fn preview_text(source: PreviewSource, keys: Option<Arc<GtaVKeys>>) -> (Meta, String) {
     match source {
         PreviewSource::Virtual { game_dir, vpath, query: Some(query), overlay } => {
             virtual_match_preview(game_dir, vpath, query, overlay, keys)
@@ -704,7 +722,7 @@ fn virtual_match_preview(
     let matching = vfs::resolve(&game_dir, &vpath, keys.clone())
         .ok()
         .and_then(|node| rage_index::snippet(&rage_index::node_text(&node)?, &query));
-    let (mut meta, body) = load_preview_text(PreviewSource::Virtual { game_dir, vpath, query: None, overlay }, keys);
+    let (mut meta, body) = preview_text(PreviewSource::Virtual { game_dir, vpath, query: None, overlay }, keys);
     if let Some(line) = matching {
         meta.insert(0, kv("Match", line));
     }
