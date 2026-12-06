@@ -21,7 +21,7 @@ mod kept;
 mod lean;
 mod parts;
 
-pub use collision::{load_collision, load_lod};
+pub use collision::{load_collision, load_lod, load_ped_lod};
 pub(crate) use kept::dictionary_at;
 pub use kept::keep_small_on_this_thread;
 

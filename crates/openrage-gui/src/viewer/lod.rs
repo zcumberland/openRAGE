@@ -21,18 +21,22 @@ fn triangles(model: &openrage_app::models::LoadedModel) -> usize {
 /// The model at the next detail level that differs from the shown one (models often keep fewer levels than four,
 /// and a missing level gives way to the next that exists), with its level.
 fn next_level(win: &ViewerWindow, state: &SharedState) -> Result<(u64, openrage_app::models::LoadedModel), String> {
-    let (current, shown) = {
+    let (current, shown, ped) = {
         let st = state.borrow();
         let Content::Model(m) = &st.content else { return Err("Only models have levels of detail.".into()) };
-        (st.lod, triangles(&m.loaded))
+        (st.lod, triangles(&m.loaded), m.loaded.ped.clone())
     };
     let path = win.get_path().to_string();
     let (game_dir, keys) = crate::with_app(|a| (a.game_dir.clone(), a.keys.clone()));
     let game_dir = game_dir.ok_or("No game folder.")?;
     for step in 1..LEVELS {
         let level = (current + step) % LEVELS;
-        let (loaded, used) = openrage_app::models::load_lod(&game_dir, keys.clone(), &path, level)
-            .map_err(|e| format!("Cannot load the model again: {e:#}"))?;
+        // A ped is put together from an outfit: the file alone would bring back its first one.
+        let (loaded, used) = match &ped {
+            Some(ped) => openrage_app::models::load_ped_lod(&game_dir, ped, level),
+            None => openrage_app::models::load_lod(&game_dir, keys.clone(), &path, level),
+        }
+        .map_err(|e| format!("Cannot load the model again: {e:#}"))?;
         if used != current && triangles(&loaded) != shown {
             return Ok((used, loaded));
         }
