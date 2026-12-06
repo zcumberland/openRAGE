@@ -240,6 +240,18 @@ pub fn animation_models(game: &Path, file: &str, dict: &rage_formats::clip::Clip
         .collect()
 }
 
+/// The base skeleton the animations of a clip dictionary (`file`) move the most bones of, with its file
+/// name: what its clips are exported on. `None` if no skeleton has such a bone.
+pub fn animation_skeleton(
+    game: &Path,
+    file: &str,
+    dict: &rage_formats::clip::ClipDictionary,
+) -> Option<(String, Skeleton)> {
+    let name = animation_skeletons(game, file, dict).into_iter().next()?;
+    let skeleton = base_skeletons(game).iter().find(|(n, _)| *n == name)?.1.clone();
+    Some((name, skeleton))
+}
+
 /// The base skeletons that have bones the animations move, the one with the
 /// most of them first: their file names.
 fn animation_skeletons(game: &Path, file: &str, dict: &rage_formats::clip::ClipDictionary) -> Vec<String> {

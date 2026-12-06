@@ -26,7 +26,16 @@ pub(super) fn convert(ctx: &Context, conversion: Conversion, path: &Path, vpath:
         Conversion::Xml => convert_xml(ctx, path, vpath).map(|()| Vec::new()),
         Conversion::Textures(format) => convert_textures(ctx, format, path, vpath),
         Conversion::Glb => convert_model(ctx, path, vpath).map(|()| Vec::new()),
+        Conversion::ClipsGlb => convert_clips(ctx, path, vpath).map(|()| Vec::new()),
     }
+}
+
+/// A GTA VI clip dictionary becomes `name.glb`: a skeleton of the game and the clips as animations on it.
+fn convert_clips(ctx: &Context, path: &Path, vpath: &str) -> Result<()> {
+    let (glb, _) = crate::anim::gta6_clips_glb(&ctx.source.game_dir, vpath)?;
+    let target = free_path(path.with_extension("glb"));
+    fs::write(&target, glb).with_context(|| format!("writing {}", target.display()))?;
+    Ok(fs::remove_file(path)?)
 }
 
 /// `name.yft` becomes `name.glb`. The model is loaded from the game, as the viewer loads it: with the

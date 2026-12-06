@@ -416,6 +416,10 @@ pub(crate) enum Command {
         /// Print the values of every track of this clip at a few frames.
         #[arg(long)]
         clip: Option<String>,
+        /// GTA VI: write the clips as animations of a .glb, on the skeleton of the game they move the most
+        /// bones of (bones only; play them on a model exported with `openrage model -o`).
+        #[arg(short = 'o', long, visible_alias = "out")]
+        export: Option<PathBuf>,
     },
     /// Show a GTA IV cutscene (.cut): its sections, cast with their models and clips,
     /// and subtitles.

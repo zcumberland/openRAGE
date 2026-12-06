@@ -164,7 +164,13 @@ fn render_model(
     Ok(())
 }
 
-pub(crate) fn cmd_clips(game_dir: &Path, path: &str, clip: Option<&str>, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
+pub(crate) fn cmd_clips(
+    game_dir: &Path,
+    path: &str,
+    clip: Option<&str>,
+    export: Option<&Path>,
+    keys: Option<Arc<GtaVKeys>>,
+) -> Result<()> {
     if openrage_app::anim::is_motion_dictionary(path) {
         let dict = openrage_app::anim::load_motions(game_dir, path)?;
         outln!("{}: {} motions", dict.name, dict.motions.len());
@@ -179,6 +185,14 @@ pub(crate) fn cmd_clips(game_dir: &Path, path: &str, clip: Option<&str>, keys: O
         for model in openrage_app::gta6_models::animation_models(game_dir, path, &dict) {
             outln!("fits {model}");
         }
+    }
+    if let Some(out) = export {
+        if !openrage_app::detect::is_gta6_dir(game_dir) {
+            bail!("clips are exported for GTA VI only");
+        }
+        let (glb, skeleton) = openrage_app::anim::gta6_clips_glb(game_dir, path)?;
+        fs::write(out, &glb).with_context(|| format!("writing {}", out.display()))?;
+        outln!("Wrote {} ({}) on the skeleton of {skeleton}", out.display(), human(glb.len() as u64));
     }
     for c in &dict.clips {
         let parts: Vec<String> = c
