@@ -252,7 +252,9 @@ pub(super) fn rpf9_metadata(
     i: usize,
     e: &rage_rpf::rpf9::Entry,
 ) -> Option<openrage_app::metadata::Xml> {
-    if openrage_app::metadata::is_metadata(&rpf.entry_name(e)) && e.size <= 64 << 20 {
+    let name = rpf.entry_name(e);
+    let as_xml = openrage_app::metadata::is_metadata(&name) || openrage_app::gta6::data_xml::is_data(&name);
+    if as_xml && e.size <= 64 << 20 {
         return openrage_app::metadata::from_rpf9(rpf, i).ok();
     }
     None

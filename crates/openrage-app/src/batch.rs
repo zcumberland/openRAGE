@@ -80,7 +80,7 @@ impl Kind {
         let lower = name.to_ascii_lowercase();
         if [".ytd", ".wtd", ".#td"].iter().any(|ext| lower.ends_with(ext)) {
             Some(Self::Textures)
-        } else if crate::metadata::is_metadata(&lower) {
+        } else if crate::metadata::is_metadata(&lower) || crate::gta6::data_xml::is_data(&lower) {
             Some(Self::Metadata)
         } else if MODELS.iter().any(|ext| lower.ends_with(ext)) {
             Some(Self::Model)

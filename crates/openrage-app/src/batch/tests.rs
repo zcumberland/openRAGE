@@ -153,6 +153,9 @@ fn files_with_a_converter_are_known_by_their_extension() {
     assert_eq!(Conversions::parse("glb").expect("glb").for_file("walk.#cd"), Some(Conversion::ClipsGlb));
     assert_eq!(Conversions::parse("xml").expect("xml").for_file("walk.#cd"), None);
     assert_eq!(Kind::of("walk.ycd"), None, "clips of the other games are not exported");
+    for name in ["fx.#pt", "rigs.#rd", "masks.#fd", "male.#mmd", "walk.#pm"] {
+        assert_eq!(Kind::of(name), Some(Kind::Metadata), "{name} is written as XML");
+    }
     for name in ["a.ybn", "b.txt", "ytd", "c.rpf", ""] {
         assert_eq!(Kind::of(name), None, "{name}");
     }
