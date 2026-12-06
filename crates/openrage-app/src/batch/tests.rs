@@ -143,6 +143,9 @@ fn files_with_a_converter_are_known_by_their_extension() {
     for name in ["a.ydr", "B.YFT", "c.ydd", "d.wdr", "e.#ft"] {
         assert_eq!(Kind::of(name), Some(Kind::Model), "{name}");
     }
+    for name in ["fx.#pt", "rigs.#rd", "masks.#fd", "male.#mmd", "walk.#pm"] {
+        assert_eq!(Kind::of(name), Some(Kind::Metadata), "{name} is written as XML");
+    }
     for name in ["a.ybn", "b.txt", "ytd", "c.rpf", ""] {
         assert_eq!(Kind::of(name), None, "{name}");
     }

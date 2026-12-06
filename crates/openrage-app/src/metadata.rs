@@ -132,6 +132,14 @@ pub fn from_rpf8(rpf: &rage_rpf::Rpf8, i: usize) -> Result<Xml> {
 
 /// Converts a metadata file in a GTA VI archive (resource or PSO) to XML.
 pub fn from_rpf9(rpf: &rage_rpf::Rpf9, i: usize) -> Result<Xml> {
+    // Particles, rigs, filters and motions are no metadata: their XML is written from what is read of them.
+    let name = rpf.entries()?.get(i).map(|e| rpf.entry_name(e)).unwrap_or_default();
+    if crate::gta6::data_xml::is_data(&name) {
+        let (system, graphics) = crate::rpf9::resource(rpf, i)?;
+        let written = crate::gta6::data_xml::of(&name, &Resource { version: 0, system, graphics });
+        let (text, root) = written.ok_or_else(|| anyhow::anyhow!("{name} is not written as XML"))??;
+        return Ok(Xml { text, encoding: Encoding::Text, root: Some(root.to_owned()), errors: Vec::new() });
+    }
     match crate::rpf9::resource(rpf, i) {
         Ok((system, graphics)) if rage_formats::meta::is_gta6(&system) => {
             from_resource(&Resource { version: rage_formats::meta::VERSION_RDR2, system, graphics })
