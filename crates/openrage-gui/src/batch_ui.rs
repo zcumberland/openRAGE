@@ -65,7 +65,7 @@ pub(crate) fn extract_marked(ui: &AppWindow) -> bool {
     true
 }
 
-/// "Extract as": `png`, `dds`, `xml` or `all`.
+/// "Extract as": `png`, `dds`, `xml`, `glb`, `wav` or `all`.
 pub(crate) fn extract_as(ui: &AppWindow, format: &str) {
     let Some(conversions) = Conversions::parse(format) else { return };
     match with_app(|a| selection(a)) {

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use rage_formats::awc::{Awc, AwcError, Pcm};
 use rage_formats::texture::Texture;
 use rage_formats::ytd::TextureDictionary;
 use rage_resource::Resource;
@@ -26,7 +27,35 @@ pub(super) fn convert(ctx: &Context, conversion: Conversion, path: &Path, vpath:
         Conversion::Xml => convert_xml(ctx, path, vpath).map(|()| Vec::new()),
         Conversion::Textures(format) => convert_textures(ctx, format, path, vpath),
         Conversion::Glb => convert_model(ctx, path, vpath).map(|()| Vec::new()),
+        Conversion::Wav => convert_sounds(ctx, path),
     }
+}
+
+/// A container becomes a folder named after it, with one `.wav` per sound or the one file of a
+/// multi-channel stream. The files are named as `openrage audio --export` names them.
+fn convert_sounds(ctx: &Context, path: &Path) -> Result<Vec<String>> {
+    let data = fs::read(path)?;
+    let awc = match ctx.game {
+        Game::Rdr2 => Awc::parse_rdr2(data)?,
+        _ => crate::audio::parse(data, ctx.source.keys.as_deref())?,
+    };
+    let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    fs::remove_file(path)?;
+    let folder = free_path(path.with_extension(""));
+    fs::create_dir_all(&folder)?;
+    if awc.stream_format.is_some() {
+        return Ok(write_wav(&folder, format!("{stem}.wav"), awc.decode_stream()).err().into_iter().collect());
+    }
+    let sounds = awc.sounds.iter().enumerate();
+    Ok(sounds
+        .filter_map(|(i, s)| write_wav(&folder, format!("{stem}_{:08x}.wav", s.id), awc.decode_sound(i)).err())
+        .collect())
+}
+
+/// Writes one decoded sound into `folder`; the error names its file.
+fn write_wav(folder: &Path, name: String, pcm: Result<Pcm, AwcError>) -> Result<(), String> {
+    let pcm = pcm.map_err(|e| format!("{name}: {e}"))?;
+    fs::write(folder.join(&name), pcm.to_wav()).map_err(|e| format!("{name}: {e}"))
 }
 
 /// `name.yft` becomes `name.glb`. The model is loaded from the game, as the viewer loads it: with the
