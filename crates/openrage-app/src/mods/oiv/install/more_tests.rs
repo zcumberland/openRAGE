@@ -63,6 +63,25 @@ fn ordinary_paths_do_not_escape() {
 }
 
 #[test]
+fn commands_that_reach_into_the_folder_of_openrage_are_found() {
+    let reserved = [
+        add("mods/.openrage/journal/999999.txt"),
+        add(".OpenRAGE\\journal\\1.bin"),
+        add("mods/./.openrage/x"),
+        Command::Delete { target: "mods/.openrage/journal/000001.txt".into() },
+        Command::Text { path: ".openrage/names.txt".into(), create: true, commands: Vec::new() },
+    ];
+    for cmd in &reserved {
+        assert!(reserved_path(cmd).is_some(), "{cmd:?}");
+        assert_eq!(escaping_path(cmd), None, "{cmd:?} does not leave the game folder");
+    }
+    for cmd in [add("mods/openrage/a.txt"), add("a/.openrage.txt"), Command::Defragment { archive: ".openrage".into() }]
+    {
+        assert_eq!(reserved_path(&cmd), None, "{cmd:?}");
+    }
+}
+
+#[test]
 fn text_is_decoded_by_its_byte_order_mark_and_encoded_the_same_way() {
     let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("héllo\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
     let (text, enc) = decode(&utf16);
