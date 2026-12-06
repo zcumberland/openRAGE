@@ -32,6 +32,7 @@ impl Session {
     }
 
     /// True if the window should be opened on X11 although the session is Wayland.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn wants_x11(&self) -> bool {
         let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
         self.asked && set(&self.wayland) && set(&self.x11) && !set(&self.slint_backend)
