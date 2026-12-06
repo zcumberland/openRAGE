@@ -89,11 +89,14 @@ pub(crate) fn cmd_textures(
 ) -> Result<()> {
     let dict = load_ytd(game_dir, path, keys)?;
     for t in &dict.textures {
+        // A volume has its depth after its height.
+        let volume = t.dimension == rage_formats::texture::Dimension::Texture3D;
+        let height = if volume { format!("{}x{}", t.height, t.depth) } else { t.height.to_string() };
         outln!(
             "{:<32} {:>5}x{:<5} {:<14} mips {:>2}  {:>8}  {}",
             t.name,
             t.width,
-            t.height,
+            height,
             t.format.name(),
             t.levels,
             human(t.data.len() as u64),
