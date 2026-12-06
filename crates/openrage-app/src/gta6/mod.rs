@@ -1,5 +1,6 @@
 //! GTA VI: its archives, models, textures and the world.
 
+pub mod data_xml;
 pub mod facts;
 pub mod models;
 pub mod names;
