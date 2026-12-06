@@ -961,7 +961,9 @@ impl Meta {
         }
     }
 
-    /// The size of a map value, which sets the stride of the pairs.
+    /// The size of a map value, which sets the stride of the pairs (and, for the
+    /// sizes 1, 2 and 4, where a GTA VI value starts). The sizes are those the
+    /// same types have as members of a structure.
     fn map_value_size(&self, value_entry: &Entry) -> usize {
         match value_entry.kind {
             ty::ARRAY | ty::ARRAY32 | ty::HASH_TABLE | ty::SLOT_MAP => 16,
@@ -972,8 +974,10 @@ impl Meta {
                 4
             }
             ty::BOOLEAN | ty::UBYTE | ty::SBYTE | ty::BYTE_ENUM => 1,
-            ty::USHORT | ty::SSHORT | ty::SHORT_FLAGS => 2,
-            ty::FLOAT_XYZ | ty::FLOAT_XYZW => 16,
+            ty::USHORT | ty::SSHORT | ty::SHORT_FLAGS | ty::SHORT_ENUM | ty::HALF => 2,
+            ty::VEC3 => 12,
+            ty::FLOAT_XYZ | ty::FLOAT_XYZW | ty::VEC3_PADDED | ty::MATRIX34 => 16,
+            ty::MATRIX => 64,
             _ => 8,
         }
     }

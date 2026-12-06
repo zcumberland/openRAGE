@@ -329,3 +329,41 @@ fn a_hash_table_takes_the_size_of_its_pairs_from_the_structure_of_its_groups() {
     assert_eq!(errors, [] as [&str; 0]);
     assert!(xml.contains("<Item key=\"only\">\n   <Value>\n    <twn value=\"33\" />"), "{xml}");
 }
+
+/// The stride of the pairs and the start of the value for a map of `kind` whose value is of `value` kind;
+/// `slot` is the size of the structure that describes the block, if one does.
+fn layout_of(kind: u8, value: u8, slot: Option<usize>) -> (usize, usize) {
+    let mut m = meta(vec![], vec![("Slot", Vec::new())]);
+    if let Some(size) = slot {
+        m.structs.insert(nm("Slot"), StructInfo { size, align: 4, entries: Vec::new() });
+    }
+    let entry = Entry { kind: value, ..Entry::default() };
+    m.pair_layout(kind, &m.blocks[0], &entry, m.map_value_size(&entry))
+}
+
+#[test]
+fn two_byte_values_of_a_gta6_map_follow_the_key_at_once() {
+    // A slot of 8 bytes: the key (4), the value (2) and padding.
+    for value in [ty::SHORT_ENUM, ty::HALF, ty::USHORT, ty::SSHORT, ty::SHORT_FLAGS] {
+        assert_eq!(layout_of(ty::SLOT_MAP, value, Some(8)), (8, 4), "{value:#x}");
+        assert_eq!(layout_of(ty::SLOT_MAP, value, None), (8, 4), "{value:#x}");
+        // A group of a hash table: 16 control bytes and 16 pairs of 8 bytes.
+        assert_eq!(layout_of(ty::HASH_TABLE, value, Some(16 + 16 * 8)), (8, 4), "{value:#x}");
+    }
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::UBYTE, Some(8)), (8, 4));
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::UINT, Some(8)), (8, 4));
+}
+
+#[test]
+fn vectors_and_matrices_as_map_values_take_their_own_size() {
+    // Without a structure for the block the size of a slot comes from the value alone.
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::VEC3, None), (16, 4), "three floats behind the key");
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::VEC3_PADDED, None), (32, 16));
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::MATRIX34, None), (32, 16));
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::FLOAT_XYZW, None), (32, 16));
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::MATRIX, None), (80, 16));
+    assert_eq!(layout_of(ty::SLOT_MAP, ty::HASH64, None), (16, 8));
+    // A sorted map keeps eight bytes of key before any value.
+    assert_eq!(layout_of(ty::MAP, ty::SHORT_ENUM, None), (16, 8));
+    assert_eq!(layout_of(ty::MAP, ty::UINT, None), (16, 8));
+}
