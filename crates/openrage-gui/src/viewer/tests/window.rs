@@ -190,3 +190,34 @@ fn a_material_colour_is_reset_to_its_default() {
     assert_eq!(preview.look.read().unwrap().materials[0].tint, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(h.win.get_materials().row_data(0).unwrap().color, slint::Color::from_rgb_u8(128, 128, 128));
 }
+
+#[test]
+fn a_key_held_when_the_camera_changes_is_not_held_for_the_other_camera() {
+    let (h, _) = wired_model();
+    wire_orbit(&h.win, &h.state);
+    wire_fly(&h.win, &h.state);
+    wire_reset_view(&h.win, &h.state);
+    let held = |h: &Harness| h.state.borrow().timer.running();
+    // A is held, the camera switches to flying and back; A is released while flying.
+    h.win.invoke_key_down("a".into(), false);
+    assert!(held(&h));
+    // (The test models have no size to fly around, so the flying camera is put in place by hand.)
+    let camera = render::orbit_camera([0.0; 3], [1.0; 3], View::default());
+    h.state.borrow_mut().fly = Some(Fly::new(&camera, 1.0));
+    h.win.invoke_key_up("a".into(), false);
+    h.win.invoke_toggle_fly();
+    assert!(h.state.borrow().fly.is_none() && !held(&h));
+    // W is pressed and released: nothing is held any more, the camera stands still.
+    h.win.invoke_key_down("w".into(), false);
+    h.win.invoke_key_up("w".into(), false);
+    assert!(!held(&h), "A is not held for the orbit camera");
+    // Looking along an axis and resetting the view let go of the keys too.
+    for stop in [|w: &ViewerWindow| w.invoke_look_along(1), |w: &ViewerWindow| w.invoke_reset_view()] {
+        h.win.invoke_key_down("a".into(), false);
+        stop(&h.win);
+        assert!(!held(&h));
+        h.win.invoke_key_down("w".into(), false);
+        h.win.invoke_key_up("w".into(), false);
+        assert!(!held(&h));
+    }
+}
