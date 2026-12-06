@@ -350,3 +350,39 @@ fn an_animation_dictionary_without_animations_is_refused() {
         bad("an animation dictionary without animations").to_string()
     );
 }
+
+#[test]
+fn an_animation_of_another_file_is_read_once_however_many_names_it_has() {
+    let mut m = animation_dictionary(&[(anim("a", 5, 1.0), ""), (anim("b", 9, 2.0), ""), (anim("c", 3, 1.0), "")]);
+    for (k, hash) in [(0, 11u32), (1, 22), (2, 33)] {
+        m.u32(0x280 + k * 0x20, hash);
+    }
+    // The second and the third name lead to the animation of the first.
+    m.ptr(0x280 + 0x20 + 8, animation_at(0));
+    m.ptr(0x280 + 0x40 + 8, animation_at(0));
+    let mut stored = Vec::new();
+    let by_hash = read_outside(&[m.res()], &mut stored).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].frames, 5);
+    assert_eq!((by_hash[&11], by_hash[&22], by_hash[&33]), (0, 0, 0));
+}
+
+#[test]
+fn a_name_of_two_files_is_the_animation_of_the_first() {
+    let dictionary = |frames| {
+        let mut m = animation_dictionary(&[(anim("a", frames, 1.0), "")]);
+        m.u32(0x280, 11);
+        m.res()
+    };
+    let mut stored = Vec::new();
+    let by_hash = read_outside(&[dictionary(5), dictionary(9)], &mut stored).unwrap();
+    assert_eq!((stored.len(), stored[by_hash[&11]].frames), (1, 5));
+}
+
+#[test]
+fn names_that_lead_in_a_circle_are_an_error() {
+    let mut m = animation_dictionary(&[(anim("a", 5, 1.0), "")]);
+    m.ptr(0x280 + 0x10, 0x280);
+    let error = read_outside(&[m.res()], &mut Vec::new()).unwrap_err().to_string();
+    assert!(error.contains("a hash map with more entries than a file holds"), "{error}");
+}

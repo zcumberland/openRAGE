@@ -44,7 +44,7 @@ use rage_resource::{Resource, ResourceError};
 
 use crate::clip::{
     Animation, BoneTrack, Clip, ClipDictionary, ClipPart, Layout, TRACK_BONE_ROTATION, TRACK_BONE_SCALE,
-    TRACK_BONE_TRANSLATION, TRACK_OTHER, bad, map_objects, read_block,
+    TRACK_BONE_TRANSLATION, TRACK_OTHER, bad, for_each_map_entry, map_objects, read_block,
 };
 
 /// `boneTranslation`, `boneRotation` and `boneScale`.
@@ -273,11 +273,21 @@ fn read_clips(res: &Resource, st: &mut Placing) -> Result<usize, ResourceError> 
 fn read_outside(outside: &[Resource], stored: &mut Vec<Animation>) -> Result<HashMap<u32, usize>, ResourceError> {
     let mut by_hash = HashMap::new();
     for res in outside {
+        // An animation is read once, however many names lead to it.
+        let mut by_pointer = HashMap::new();
         for (hash, at) in named_animations(res)? {
-            if let std::collections::hash_map::Entry::Vacant(e) = by_hash.entry(hash) {
-                e.insert(stored.len());
-                stored.push(read_animation(res, at)?);
+            if by_hash.contains_key(&hash) {
+                continue;
             }
+            let index = match by_pointer.get(&at) {
+                Some(index) => *index,
+                None => {
+                    stored.push(read_animation(res, at)?);
+                    by_pointer.insert(at, stored.len() - 1);
+                    stored.len() - 1
+                }
+            };
+            by_hash.insert(hash, index);
         }
     }
     Ok(by_hash)
@@ -287,18 +297,14 @@ fn read_outside(outside: &[Resource], stored: &mut Vec<Animation>) -> Result<Has
 /// and where it is.
 fn named_animations(res: &Resource) -> Result<Vec<(u32, u64)>, ResourceError> {
     let root = Resource::ROOT;
-    let buckets = res.u64(root + 0x48)?;
     let mut out = Vec::new();
-    for b in 0..u64::from(res.u16(root + 0x50)?) {
-        let mut node = res.u64(buckets + b * 8)?;
-        let mut guard = 0;
-        while node != 0 && guard < 100_000 {
-            out.push((res.u32(node)?, res.u64(node + 8)?));
-            node = res.u64(node + 0x10)?;
-            guard += 1;
+    for_each_map_entry(res, res.u64(root + 0x48)?, u64::from(res.u16(root + 0x50)?), |node| {
+        let at = res.u64(node + 8)?;
+        if at != 0 {
+            out.push((res.u32(node)?, at));
         }
-    }
-    out.retain(|(_, at)| *at != 0);
+        Ok(())
+    })?;
     Ok(out)
 }
 
