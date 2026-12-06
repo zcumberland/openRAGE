@@ -55,6 +55,8 @@ pub enum Conversion {
     Xml,
     Glb,
     Wav,
+    /// A clip dictionary as a `.glb` of a skeleton and animations.
+    ClipsGlb,
 }
 
 /// The kinds of files that have a converter.
@@ -64,6 +66,8 @@ pub enum Kind {
     Metadata,
     Model,
     Audio,
+    /// A GTA VI clip dictionary.
+    Clips,
 }
 
 /// Models the glTF export writes: drawables, fragments and drawable dictionaries of every game, and the
@@ -82,6 +86,8 @@ impl Kind {
             Some(Self::Model)
         } else if lower.ends_with(".awc") {
             Some(Self::Audio)
+        } else if lower.ends_with(".#cd") || lower.ends_with(".#ad") {
+            Some(Self::Clips)
         } else {
             None
         }
@@ -118,6 +124,7 @@ impl Conversions {
             Kind::Metadata => self.meta_xml.then_some(Conversion::Xml),
             Kind::Model => self.models_glb.then_some(Conversion::Glb),
             Kind::Audio => self.sounds_wav.then_some(Conversion::Wav),
+            Kind::Clips => self.models_glb.then_some(Conversion::ClipsGlb),
         }
     }
 }

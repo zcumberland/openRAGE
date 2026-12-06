@@ -103,10 +103,12 @@ fn convertible(listing: &Listing, item: &Item) -> bool {
         && item.mark != Some(Mark::Removed)
 }
 
-/// Whether "Extract as" offers models as glTF for an item: models, and folders and archives that may hold some.
+/// Whether "Extract as" offers models as glTF for an item: models and GTA VI clip dictionaries, and folders
+/// and archives that may hold some.
 pub(crate) fn offers_models(listing: &Listing, item: &Item) -> bool {
     convertible(listing, item)
-        && (matches!(item.kind, ItemKind::Dir | ItemKind::Archive) || Kind::of(&item.name) == Some(Kind::Model))
+        && (matches!(item.kind, ItemKind::Dir | ItemKind::Archive)
+            || matches!(Kind::of(&item.name), Some(Kind::Model | Kind::Clips)))
 }
 
 /// Whether "Extract as" offers sounds as WAV for an item: audio containers, and folders and archives that may hold some.

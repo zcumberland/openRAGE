@@ -310,7 +310,7 @@ fn run() -> Result<()> {
             let view = ModelOutput { export: export.as_deref(), render: render.as_deref(), yaw, anim: anim.as_deref() };
             cmd_model(&game_dir, &path, outfit, view, keys)
         }
-        Command::Clips { path, clip } => cmd_clips(&game_dir, &path, clip.as_deref(), keys),
+        Command::Clips { path, clip, export } => cmd_clips(&game_dir, &path, clip.as_deref(), export.as_deref(), keys),
         Command::ExportOpenformats { path, out } => cmd_export_openformats(&game_dir, &path, &out, keys),
         Command::ImportOpenformats { path, file, out, mods } => {
             cmd_import_openformats(&game_dir, &path, &file, out.as_deref(), mods, keys)

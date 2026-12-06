@@ -147,6 +147,12 @@ fn files_with_a_converter_are_known_by_their_extension() {
     for name in ["a.ydr", "B.YFT", "c.ydd", "d.wdr", "e.#ft", "f.#bn", "navmesh[1][2].#NV"] {
         assert_eq!(Kind::of(name), Some(Kind::Model), "{name}");
     }
+    for name in ["walk.#cd", "TALK.#AD"] {
+        assert_eq!(Kind::of(name), Some(Kind::Clips), "{name}");
+    }
+    assert_eq!(Conversions::parse("glb").expect("glb").for_file("walk.#cd"), Some(Conversion::ClipsGlb));
+    assert_eq!(Conversions::parse("xml").expect("xml").for_file("walk.#cd"), None);
+    assert_eq!(Kind::of("walk.ycd"), None, "clips of the other games are not exported");
     for name in ["a.ybn", "b.txt", "ytd", "c.rpf", ""] {
         assert_eq!(Kind::of(name), None, "{name}");
     }
