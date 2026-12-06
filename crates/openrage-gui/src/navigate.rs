@@ -55,9 +55,10 @@ pub(crate) fn start_browsing(ui: &AppWindow) {
     }
 }
 
-/// Whether the game's whole map can be shown (Tools → Map of the game): GTA VI, GTA V and GTA IV; not RDR2.
+/// Whether the game's whole map can be shown (Tools → Map of the game): GTA VI, GTA V, RDR2 and GTA IV.
 pub(crate) fn has_world_map(dir: &Path) -> bool {
-    detect::is_gta6_dir(dir) || detect::is_gta5_dir(dir) || openrage_app::gta4::is_gta4_dir(dir)
+    let placed_by_map_files = detect::is_gta6_dir(dir) || detect::is_gta5_dir(dir) || detect::is_rdr2_dir(dir);
+    placed_by_map_files || openrage_app::gta4::is_gta4_dir(dir)
 }
 
 pub(crate) fn rebuild_tree(ui: &AppWindow) {
@@ -67,6 +68,7 @@ pub(crate) fn rebuild_tree(ui: &AppWindow) {
         }
     });
     refresh_tree(ui, None);
+    favourites_ui::show(ui);
 }
 
 /// Opens a folder (or archive) in the file list. Listing it can take a while
@@ -80,6 +82,7 @@ pub(crate) fn navigate(ui: &AppWindow, path: &str, record: bool) {
 /// [`navigate`], then `then` once the folder is shown (not when listing it
 /// failed or a newer navigation took its place).
 pub(crate) fn navigate_then(ui: &AppWindow, path: &str, record: bool, then: impl FnOnce(&AppWindow) + Send + 'static) {
+    log::debug!("Open {path:?}");
     if navigate_special(ui, path, record) {
         then(ui);
         return;
@@ -178,7 +181,8 @@ fn show_listing(
             refresh_tree(ui, tree_idx);
             ui.set_location_title(with_app(|a| a.listing.as_ref().map(location_title)).unwrap_or_default().into());
             refresh_files(ui, select.as_deref());
-            if select.is_none() {
+            // The folder's own info, unless the place it was left for is selected (and previewed) in it.
+            if select.is_none() || ui.get_file_selected() < 0 {
                 show_folder_info(ui);
             }
             ui.set_status(SharedString::new());
@@ -245,17 +249,20 @@ pub(crate) fn refresh_files(ui: &AppWindow, select: Option<&str>) {
     let dup = duplicate_ui::dup_game();
     let (rows, total, selected_row) = with_app(|a| file_list::list(a, select, dup));
     ui.set_files(ModelRc::new(VecModel::from(rows)));
+    groups::show(ui);
     ui.set_total_count(total as i32);
     ui.set_sort_column(with_app(|a| a.sort_column));
     ui.set_sort_descending(with_app(|a| a.sort_descending));
     ui.set_file_selected(selected_row.map_or(-1, |r| r as i32));
     marks::show(ui, false);
+    groups::show_selection(ui);
     file_list::show_texture_mode(ui, selected_row);
     file_list::show_history_mode(ui);
     file_list::show_archive_mode(ui, selected_row);
     if let (Some(row), Some(_)) = (selected_row, select) {
         select_row(ui, row);
     }
+    program_icons::show(ui);
 }
 
 /// The query of the search results on show ("" when the list is something else).
@@ -286,8 +293,11 @@ pub(crate) fn is_model_item(item: &Item) -> bool {
 pub(crate) fn is_viewable(item: &Item) -> bool {
     let lower = item.name.to_ascii_lowercase();
     // GTA VI's height map and mask tiles are shown as pictures.
-    const PICTURES: [&str; 5] = [".ytd", ".dds", ".png", ".#hdat", ".#msk"];
-    is_model_item(item) || item.kind == ItemKind::Texture || PICTURES.iter().any(|e| lower.ends_with(e))
+    const PICTURES: [&str; 4] = [".ytd", ".dds", ".#hdat", ".#msk"];
+    is_model_item(item)
+        || item.kind == ItemKind::Texture
+        || PICTURES.iter().any(|e| lower.ends_with(e))
+        || openrage_app::pictures::is_picture(&lower)
 }
 
 /// Files that open in the text editor (by extension; binary contents are
@@ -381,7 +391,10 @@ pub(crate) fn file_row(item: &Item) -> FileRow {
         name: item.name.clone().into(),
         icon: icon.into(),
         tint,
+        has_picture: false,
+        picture: Default::default(),
         can_open: is_openable(item),
+        other_way: container_window::other_way(item),
         can_view: is_viewable(item),
         is_model: is_model_item(item),
         is_openformats: openformats.is_some(),
@@ -407,6 +420,24 @@ pub(crate) fn set_location(ui: &AppWindow, vpath: &str) {
     ui.set_address(vpath.into());
     ui.set_address_editing(false);
     ui.set_crumbs(ModelRc::new(VecModel::from(crumbs(vpath))));
+}
+
+/// The arrow after a place of the address bar was clicked: lists the folders and archives in it, folders first.
+pub(crate) fn show_crumb_children(ui: &AppWindow, vpath: &str) {
+    let children = with_app(|a| {
+        let game = a.game_dir.clone()?;
+        Some(browser::containers(&game, vpath, a.keys.clone(), a.overlay))
+    });
+    let children: Vec<CrumbChild> = children
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, kind)| CrumbChild {
+            path: browser::join(vpath, &name).into(),
+            label: name.into(),
+            archive: kind != ItemKind::Dir,
+        })
+        .collect();
+    ui.set_crumb_children(ModelRc::new(VecModel::from(children)));
 }
 
 pub(crate) fn crumbs(vpath: &str) -> Vec<Crumb> {
@@ -489,32 +520,14 @@ enum Place {
 pub(crate) fn show_folder_info(ui: &AppWindow) {
     // Read before `with_app` below: it would borrow the app state twice.
     let overlay = overlay_name();
-    // A video does not go on without its picture.
-    if ui.get_preview_loading() || with_app(|a| a.video.is_some()) {
-        stop_preview_media(ui);
-    }
+    // Whatever the preview showed or was still loading goes: a picture, a model, a sound, a video.
+    with_app(|a| a.preview_generation.fetch_add(1, Ordering::SeqCst));
+    preview::reset_preview(ui);
     let info = with_app(|a| folder_info(a.listing.as_ref()?, overlay));
     let (title, path, meta, icon) =
         info.unwrap_or_else(|| (String::new(), String::new(), Meta::new(), ("folder", slint::Color::default())));
     ui.set_location_title(title.clone().into());
     set_info(ui, &title, &path, &meta, icon);
-    ui.set_preview_text(SharedString::new());
-    ui.set_has_image(false);
-    ui.set_model_mode(false);
-    ui.set_model_textures(0);
-    ui.set_preview_loading(false);
-}
-
-fn stop_preview_media(ui: &AppWindow) {
-    with_app(|a| a.preview_generation.fetch_add(1, Ordering::SeqCst));
-    ui.set_preview_loading(false);
-    stop_sound(ui);
-    ui.set_audio_mode(false);
-    ui.set_video_mode(false);
-    with_app(|a| {
-        a.sound = None;
-        a.video = None;
-    });
 }
 
 fn folder_info(l: &Listing, overlay: &str) -> Option<FolderInfo> {
