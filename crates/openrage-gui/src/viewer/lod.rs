@@ -32,13 +32,13 @@ fn next_level(win: &ViewerWindow, state: &SharedState) -> Result<(u64, openrage_
     for step in 1..LEVELS {
         let level = (current + step) % LEVELS;
         // A ped is put together from an outfit: the file alone would bring back its first one.
-        let loaded = match &ped {
+        let (loaded, used) = match &ped {
             Some(ped) => openrage_app::models::load_ped_lod(&game_dir, ped, level),
             None => openrage_app::models::load_lod(&game_dir, keys.clone(), &path, level),
         }
         .map_err(|e| format!("Cannot load the model again: {e:#}"))?;
-        if triangles(&loaded) != shown {
-            return Ok((level, loaded));
+        if used != current && triangles(&loaded) != shown {
+            return Ok((used, loaded));
         }
     }
     Err("This model has only one level of detail.".into())

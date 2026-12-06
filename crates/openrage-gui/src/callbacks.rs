@@ -27,6 +27,8 @@ fn wire_navigation(ui: &AppWindow) {
     let w = ui.as_weak();
     ui.on_navigate(move |path| with_ui(&w, |ui| navigate(ui, &path, true)));
     let w = ui.as_weak();
+    ui.on_crumb_children_requested(move |path| with_ui(&w, |ui| show_crumb_children(ui, &path)));
+    let w = ui.as_weak();
     ui.on_go_back(move || {
         with_ui(&w, |ui| {
             if let Some(p) = with_app(|a| a.history.back()) {
@@ -69,6 +71,9 @@ fn wire_navigation(ui: &AppWindow) {
             match action.as_str() {
                 "extract" => navigate_then(ui, &vpath, true, start_extract),
                 "duplicate" => duplicate_ui::duplicate_tree_node(ui, &vpath),
+                a if a == "favourite" || a.starts_with("favourite:") || a == "favourite-pick" => {
+                    favourites_ui::add_by_action(ui, openrage_app::favourites::Place::at(&vpath), a)
+                }
                 "copy-path" => {
                     let msg = match copy_to_clipboard(&vpath) {
                         Ok(()) => format!("Copied {vpath}"),
@@ -163,6 +168,7 @@ fn select_row_if_other(ui: &AppWindow, i: i32) {
 /// Double click / Enter on a row.
 fn open_row(ui: &AppWindow, i: i32) {
     let handled = open_sound_row(ui, i)
+        || (container_window::enabled() && open_container_window_row(ui, i))
         || open_scene_row(ui, i)
         || open_document_row(ui, i)
         || open_video_row(ui, i)
@@ -173,6 +179,26 @@ fn open_row(ui: &AppWindow, i: i32) {
         return;
     }
     if let Some(p) = open_target(i) {
+        navigate(ui, &p, true);
+    }
+}
+
+/// A texture dictionary or audio container: in its own window.
+fn open_container_window_row(ui: &AppWindow, i: i32) -> bool {
+    let target = with_row(i, |listing, item| {
+        container_window::kind_of(item).map(|kind| (browser::join(&listing.vpath, &item.name), kind))
+    });
+    let Some((vpath, kind)) = target else { return false };
+    select_row_if_other(ui, i);
+    container_window::open(ui, &vpath, kind);
+    true
+}
+
+/// The context menu's other way to open a texture dictionary or audio container than a double-click's.
+fn open_other_way(ui: &AppWindow, i: i32) {
+    if !container_window::enabled() {
+        open_container_window_row(ui, i);
+    } else if let Some(p) = open_target(i) {
         navigate(ui, &p, true);
     }
 }
@@ -335,6 +361,38 @@ fn wire_list(ui: &AppWindow) {
         })
     });
     let w = ui.as_weak();
+    ui.on_settings_requested(move |tab| with_ui(&w, |ui| settings_ui::open(ui, tab)));
+    let w = ui.as_weak();
+    ui.on_favourites_requested(move || with_ui(&w, favourites_ui::open_window));
+    let w = ui.as_weak();
+    ui.on_favourite_add(move || with_ui(&w, favourites_ui::add_current));
+    let w = ui.as_weak();
+    ui.on_favourite_import(move || with_ui(&w, favourites_ui::import));
+    let w = ui.as_weak();
+    ui.on_favourite_open(move |i| with_ui(&w, |ui| favourites_ui::open(ui, i)));
+    let w = ui.as_weak();
+    ui.on_favourite_remove(move |i| with_ui(&w, |ui| favourites_ui::remove(ui, i)));
+    let w = ui.as_weak();
+    ui.on_favourite_move(move |i, delta| with_ui(&w, |ui| favourites_ui::shift(ui, i, delta)));
+    let w = ui.as_weak();
+    ui.on_favourite_edited(move |i, name, group| with_ui(&w, |ui| favourites_ui::edit(ui, i, &name, &group)));
+    let w = ui.as_weak();
+    ui.on_favourite_pick_accepted(move |folder| with_ui(&w, |ui| favourites_ui::pick_accepted(ui, &folder)));
+    let w = ui.as_weak();
+    ui.on_group_toggled(move |group| with_ui(&w, |ui| groups::toggle(ui, group)));
+    let w = ui.as_weak();
+    ui.on_groups_fold(move |fold| with_ui(&w, |ui| groups::fold_all(ui, fold)));
+    let w = ui.as_weak();
+    ui.on_group_by_chosen(move |by| with_ui(&w, |ui| groups::choose(ui, by)));
+    let w = ui.as_weak();
+    ui.on_tile_layout(move |per_line| with_ui(&w, |ui| groups::lay_out_tiles(ui, per_line)));
+    ui.on_list_line_of(|row| with_app(|a| groups::list_line_of(&a.groups, row.max(0) as usize)) as i32);
+    let w = ui.as_weak();
+    ui.on_tile_line_of(move |row| {
+        let per_line = w.upgrade().map_or(1, |ui| ui.get_per_line().max(1)) as usize;
+        with_app(|a| groups::tile_line_of(&a.groups, row.max(0) as usize, per_line)) as i32
+    });
+    let w = ui.as_weak();
     ui.on_filter_edited(move |text| {
         with_ui(&w, |ui| {
             with_app(|a| a.filter = text.to_string());
@@ -350,6 +408,8 @@ fn wire_list(ui: &AppWindow) {
             }
         })
     });
+    let w = ui.as_weak();
+    ui.on_search_requested(move |text| with_ui(&w, |ui| search_ui::open(ui, &text)));
     let w = ui.as_weak();
     ui.on_language_picked(move |i| {
         with_ui(&w, |ui| {
@@ -487,9 +547,13 @@ fn wire_settings(ui: &AppWindow) {
         }
         viewer::set_accent();
         player::set_accent();
+        container_window::set_accent();
         editor::set_accent();
         xmlview::set_accent();
         history::set_accent();
+        favourites_ui::set_accent();
+        search_ui::set_accent();
+        legend::set_accent();
     });
     let w = ui.as_weak();
     ui.on_icon_style_chosen(move |colourful| {
@@ -501,9 +565,13 @@ fn wire_settings(ui: &AppWindow) {
         }
         viewer::set_accent();
         player::set_accent();
+        container_window::set_accent();
         editor::set_accent();
         xmlview::set_accent();
         history::set_accent();
+        favourites_ui::set_accent();
+        search_ui::set_accent();
+        legend::set_accent();
     });
     let w = ui.as_weak();
     ui.on_text_scale_chosen(move |scale| {
@@ -515,9 +583,13 @@ fn wire_settings(ui: &AppWindow) {
         }
         viewer::set_accent();
         player::set_accent();
+        container_window::set_accent();
         editor::set_accent();
         xmlview::set_accent();
         history::set_accent();
+        favourites_ui::set_accent();
+        search_ui::set_accent();
+        legend::set_accent();
     });
     let w = ui.as_weak();
     ui.on_view_mode_changed(move |mode| {
@@ -532,9 +604,13 @@ fn wire_settings(ui: &AppWindow) {
         with_ui(&w, save_settings);
         viewer::set_theme(mode);
         player::set_theme(mode);
+        container_window::set_theme(mode);
         editor::set_theme(mode);
         xmlview::set_theme(mode);
         history::set_theme(mode);
+        favourites_ui::set_theme(mode);
+        search_ui::set_theme(mode);
+        legend::set_theme(mode);
     });
     let w = ui.as_weak();
     ui.on_edit_mode_changed(move |on| {
@@ -674,6 +750,21 @@ fn wire_mods(ui: &AppWindow) {
         with_ui(&w, save_settings);
     });
     let w = ui.as_weak();
+    ui.on_own_windows_changed(move |on| {
+        with_app(|a| a.cfg.own_windows = Some(on));
+        container_window::set_enabled(on);
+        with_ui(&w, |ui| {
+            save_settings(ui);
+            // The context menu offers the other way.
+            refresh_files(ui, None);
+        });
+    });
+    let w = ui.as_weak();
+    ui.on_preview_visible_changed(move |on| {
+        with_app(|a| a.cfg.preview_pane = Some(on));
+        with_ui(&w, save_settings);
+    });
+    let w = ui.as_weak();
     ui.on_x11_for_drops_changed(move |on| {
         with_app(|a| a.cfg.x11_for_drops = Some(on));
         with_ui(&w, save_settings);
@@ -691,9 +782,28 @@ fn wire_mods(ui: &AppWindow) {
     ui.on_uninstall_group(move || with_ui(&w, uninstall_selected_group));
 }
 
-/// The About dialog and loading native names.
+/// Settings → Log: the level, applied at once and kept for the next start.
+fn wire_log_level(ui: &AppWindow) {
+    let labels: Vec<SharedString> = crate::logging::LEVELS.iter().map(|(_, label)| (*label).into()).collect();
+    ui.set_log_levels(ModelRc::new(VecModel::from(labels)));
+    ui.set_log_level_index(with_app(|a| crate::logging::level_index(a.cfg.log_level.as_deref())) as i32);
+    let w = ui.as_weak();
+    ui.on_log_level_changed(move |i| {
+        let Some((level, _)) = usize::try_from(i).ok().and_then(|i| crate::logging::LEVELS.get(i)) else { return };
+        crate::logging::set_level(*level);
+        with_app(|a| a.cfg.log_level = Some(crate::logging::level_name(*level)));
+        with_ui(&w, save_settings);
+    });
+}
+
+/// The About dialog, the log and loading native names.
 fn wire_about(ui: &AppWindow) {
     register_about(ui);
+    let w = ui.as_weak();
+    ui.on_open_log(move || with_ui(&w, plugin_actions::open_log));
+    let w = ui.as_weak();
+    ui.on_open_log_folder(move || with_ui(&w, plugin_actions::open_log_folder));
+    wire_log_level(ui);
     legend::register_legend(ui);
     let w = ui.as_weak();
     ui.on_load_natives(move || {
@@ -815,6 +925,9 @@ pub(crate) fn row_action(ui: &AppWindow, row: usize, action: &str) {
         "replace" | "rename" | "delete" | "uninstall" => row_archive_action(ui, action),
         "copy-hash" | "search-name" | "show-in-folder" => row_name_action(ui, row, action),
         "copy-name" | "copy-path" => row_copy_action(ui, row, action),
+        a if a == "favourite" || a.starts_with("favourite:") || a == "favourite-pick" => {
+            favourites_ui::add_row(ui, row, a)
+        }
         "duplicate" => duplicate_ui::duplicate_row(ui, row),
         _ => row_extract_as(ui, action),
     }
@@ -858,6 +971,7 @@ fn row_plugin_action(ui: &AppWindow, row: usize, index: usize) {
 fn row_view_action(ui: &AppWindow, row: usize, action: &str) {
     match action {
         "open" => ui.invoke_file_open(row as i32),
+        "open-other" => open_other_way(ui, row as i32),
         "play" => player::open_selected(ui),
         "view" => open_viewer(ui),
         "edit" | "system" => row_edit_action(ui, row, action),
@@ -921,7 +1035,7 @@ fn row_name_action(ui: &AppWindow, row: usize, action: &str) {
     let stem = name.split('.').next().unwrap_or(&name).to_owned();
     match action {
         "copy-hash" => copy_hash(ui, &stem),
-        "search-name" => start_search(ui, stem, true),
+        "search-name" => search_ui::open(ui, &stem),
         _ => {
             if let Some(v) = vpath {
                 show_in_folder(ui, &v);

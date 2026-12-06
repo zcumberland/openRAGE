@@ -2,9 +2,17 @@
 // All user-visible strings go through @tr() so the UI can be translated.
 // Spacing, sizes and colors come from the Theme tokens (theme.slint).
 
-import { Button, CheckBox, LineEdit, ComboBox, ScrollView, ListView, Palette, Slider, Spinner, TabWidget, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ComboBox, ScrollView, ListView, Palette, Slider, TabWidget, TextEdit } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 export { Theme }
+
+// A part of a map that is loaded only when switched on.
+export struct ViewExtra {
+    name: string,
+    on: bool,
+    // A heading above this row, where a group of rows starts.
+    head: string,
+}
 
 export struct TreeRow {
     name: string,
@@ -105,6 +113,16 @@ component InfoValue inherits TextInput {
     read-only: true;
     single-line: false;
     wrap: char-wrap;
+    text-cursor-width: 0px;
+    selection-background-color: Theme.accent.with-alpha(0.35);
+    selection-foreground-color: self.color;
+}
+
+// Text that can be selected with the mouse and copied (Ctrl+C) without a text cursor: messages, logs, errors.
+// One line unless `single-line` is false; a line too long for it is cut off (its window shows the rest).
+component CopyText inherits TextInput {
+    read-only: true;
+    text-cursor-width: 0px;
     selection-background-color: Theme.accent.with-alpha(0.35);
     selection-foreground-color: self.color;
 }
@@ -133,7 +151,7 @@ export struct MaterialRow {
     textured: bool,
 }
 
-// One line of the legend dialog: level 1 and 2 are headings (section, group), 0 an entry.
+// One line of the legend: level 1 and 2 are headings (section, group), 0 an entry.
 export struct LegendRow {
     level: int,
     word: string,
@@ -171,6 +189,56 @@ export struct ClipRow {
 export struct Crumb {
     label: string,
     path: string,
+}
+
+// A folder or an archive in a place of the address bar, offered by the arrow after it.
+export struct CrumbChild {
+    label: string,
+    path: string,
+    archive: bool,
+}
+
+// The arrow between two parts of the address bar: click lists the folders and archives in the place before it.
+component CrumbArrow inherits Rectangle {
+    // The place before the arrow.
+    in property <string> path;
+    in property <string> label;
+    in property <[CrumbChild]> children;
+    callback requested(string);
+    callback navigate(string);
+    width: 18px;
+    border-radius: Theme.radius-s;
+    background: arrow-area.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: @tr("Folders in {}", root.label);
+    accessible-action-default => { root.open(); }
+    function open() {
+        root.requested(root.path);
+        arrow-menu.show({ x: 0, y: root.height });
+    }
+    Text {
+        text: "›";
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: arrow-area.has-hover ? Theme.text : Theme.text-faint;
+    }
+    arrow-menu := ContextMenuArea {
+        arrow-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+        Menu {
+            if root.children.length == 0: MenuItem {
+                title: @tr("No folders");
+                enabled: false;
+            }
+            for child in root.children: MenuItem {
+                title: child.label;
+                icon: child.archive ? @image-url("icons/menu/archive.svg") : @image-url("icons/menu/folder.svg");
+                activated => { root.navigate(child.path); }
+            }
+        }
+    }
 }
 
 // An installed plugin on the settings page.
@@ -215,6 +283,66 @@ export struct PluginRow {
     removable: bool,
 }
 
+// A favourite (Favourites menu): a saved place of the open game. `index` counts the game's favourites.
+export struct FavouriteRow {
+    index: int,
+    name: string,
+    group: string,
+    path: string,
+}
+
+// The favourites of a folder beneath a top folder, a submenu of its submenu; `title` is its path from there.
+export struct FavouriteSubgroup {
+    title: string,
+    items: [FavouriteRow],
+}
+
+// The favourites of one top folder, a submenu of the Favourites menu, with the folders beneath it.
+export struct FavouriteGroup {
+    title: string,
+    items: [FavouriteRow],
+    subgroups: [FavouriteSubgroup],
+}
+
+// A line of the favourites as a tree, `depth` folders deep: a folder (`index` -1; `group` is its path, "" for
+// the top; `parent` the folder it is in; `count` the favourites in it) or favourite `index` (`group` is its
+// folder, `path` its place). `first` and `last`: the favourite cannot move further in its folder.
+export struct FavouriteNode {
+    depth: int,
+    index: int,
+    title: string,
+    group: string,
+    parent: string,
+    path: string,
+    count: int,
+    first: bool,
+    last: bool,
+    // A folder whose contents are folded away (favourites window).
+    folded: bool,
+}
+
+// A line of the file list: the heading of group `header` (-1: none) or row `row`.
+export struct ListLine {
+    header: int,
+    row: int,
+}
+
+// A line of the icon view: the heading of group `header` (-1: none) or `count` tiles from row `start`.
+export struct TileLine {
+    header: int,
+    start: int,
+    count: int,
+    // How many headings stand above this line (the others are lines of tiles).
+    headers-before: int,
+}
+
+// A group of the file list (View → Group by).
+export struct FileGroup {
+    title: string,
+    count: int,
+    collapsed: bool,
+}
+
 export struct FileRow {
     // Mod status: 0 none, 1 added/new, 2 changed, 3 contains mods, 4 removed.
     mark: int,
@@ -229,8 +357,14 @@ export struct FileRow {
     mark-tip: string,
     kind-tip: string,
     info-tip: string,
+    // The file's own picture in place of the type's icon (a program's icon), if it has one.
+    has-picture: bool,
+    picture: image,
     // Double-click navigates into it (folder, archive, texture dictionary, search hit).
     can-open: bool,
+    // A texture dictionary or audio container: the context menu offers the other way to open it than a
+    // double-click's: 1 showing what it holds in the file list, 2 its own window.
+    other-way: int,
     // Has a 3D or image view (model, texture).
     can-view: bool,
     is-model: bool,
@@ -283,9 +417,19 @@ component FormatIcon inherits Rectangle {
     in property <color> tint;
     // A file that holds other files (opens like a folder): marked with a badge.
     in property <bool> container;
+    // The file's own picture (a program's icon), shown instead of the type's icon.
+    in property <bool> has-picture;
+    in property <image> picture;
     width: Theme.icon-size;
     height: Theme.icon-size;
-    Image {
+    if root.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+    if !root.has-picture: Image {
         width: 100%;
         height: 100%;
         source: Icons.get(root.name);
@@ -312,6 +456,56 @@ component FormatIcon inherits Rectangle {
     }
 }
 
+// Busy indicator: a ring with an arc that circles at a steady pace (endless), or fills with `progress` (0..1).
+// Used instead of the standard one, whose arc grows and shrinks while it turns and jumps back at its shortest.
+component Spinner inherits Rectangle {
+    in property <float> progress;
+    in property <bool> indeterminate;
+    preferred-width: 24px;
+    preferred-height: 24px;
+    accessible-role: progress-indicator;
+    accessible-value: root.indeterminate ? "" : round(root.progress * 100) + "%";
+    property <length> side: min(root.width, root.height);
+    // Where the arc starts and how much of the ring it covers, in turns.
+    property <float> start: root.indeterminate ? mod(animation-tick(), 900ms) / 900ms : 0;
+    property <float> span: root.indeterminate ? 0.28 : clamp(root.progress, 0, 0.9999);
+    Path {
+        x: (root.width - root.side) / 2;
+        y: (root.height - root.side) / 2;
+        width: root.side;
+        height: root.side;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.border;
+        stroke-width: max(2px, root.side / 9);
+        MoveTo { x: 50; y: 6; }
+        ArcTo { radius-x: 44; radius-y: 44; x: 50; y: 94; sweep: true; }
+        ArcTo { radius-x: 44; radius-y: 44; x: 50; y: 6; sweep: true; }
+    }
+    if root.span > 0: Path {
+        x: (root.width - root.side) / 2;
+        y: (root.height - root.side) / 2;
+        width: root.side;
+        height: root.side;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.accent;
+        stroke-width: max(2px, root.side / 9);
+        MoveTo {
+            x: 50 + 44 * sin(root.start * 360deg);
+            y: 50 - 44 * cos(root.start * 360deg);
+        }
+        ArcTo {
+            radius-x: 44;
+            radius-y: 44;
+            x: 50 + 44 * sin((root.start + root.span) * 360deg);
+            y: 50 - 44 * cos((root.start + root.span) * 360deg);
+            sweep: true;
+            large-arc: root.span > 0.5;
+        }
+    }
+}
+
 // Flat icon button for the toolbar.
 component IconButton inherits Rectangle {
     in property <image> icon;
@@ -319,6 +513,8 @@ component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active;
     in property <color> tint: Theme.text;
+    // Nudges the icon right of centre, for glyphs whose visual centre is off (play triangle).
+    in property <length> icon-shift-x: 0px;
     callback clicked();
     width: 30px;
     height: 30px;
@@ -329,6 +525,8 @@ component IconButton inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { root.clicked(); }
     Image {
+        x: (parent.width - self.width) / 2 + root.icon-shift-x;
+        y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
         source: root.icon;
@@ -382,6 +580,8 @@ component TreeItem inherits Rectangle {
     in property <bool> duplicable;
     in property <bool> can-edit;
     in property <string> overlay-folder: "mods";
+    // The favourite folders used last, offered in the context menu.
+    in property <[string]> favourite-recent;
     callback toggle();
     callback activate();
     callback action(string);
@@ -446,11 +646,71 @@ component TreeItem inherits Rectangle {
                 activated => { root.action("duplicate"); }
             }
             MenuSeparator { }
+Menu {
+                title: @tr("Add to favourites");
+                icon: @image-url("icons/menu/star.svg");
+                MenuItem {
+                    title: @tr("Favourites");
+                    icon: @image-url("icons/menu/star.svg");
+                    activated => { root.action("favourite"); }
+                }
+                for folder in root.favourite-recent: MenuItem {
+                    title: folder;
+                    icon: @image-url("icons/menu/folder.svg");
+                    activated => { root.action("favourite:" + folder); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: @tr("Choose folder…");
+                    icon: @image-url("icons/menu/new-folder.svg");
+                    activated => { root.action("favourite-pick"); }
+                }
+            }
             MenuItem {
                 title: @tr("Copy path");
                 icon: @image-url("icons/menu/copy.svg");
                 activated => { root.action("copy-path"); }
             }
+        }
+    }
+}
+
+// The heading of a group of files: click folds the group away or shows it again.
+component GroupHeader inherits Rectangle {
+    in property <FileGroup> group;
+    callback toggle();
+    height: Theme.row-height;
+    accessible-role: button;
+    accessible-label: group.collapsed ? @tr("{} ({}), folded", group.title, group.count) : @tr("{} ({})", group.title, group.count);
+    accessible-action-default => { root.toggle(); }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-s;
+        Text {
+            text: group.title + " (" + group.count + ")";
+            vertical-alignment: center;
+            font-weight: 600;
+            color: area.has-hover ? Theme.text : Theme.accent;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            source: group.collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-down.svg");
+            colorize: area.has-hover ? Theme.text : Theme.text-muted;
         }
     }
 }
@@ -472,6 +732,8 @@ component FileItem inherits Rectangle {
     in property <bool> history-mode;
     in property <bool> can-edit;
     in property <string> overlay-folder: "mods";
+    // The favourite folders used last, offered in the context menu.
+    in property <[string]> favourite-recent;
     // Icon view: the size of the icon (0: a row of the list).
     in property <length> tile-icon: 0px;
     // The selection of several rows this row may be part of, and what "Extract as" offers for it.
@@ -540,6 +802,8 @@ component FileItem inherits Rectangle {
                 height: root.tile-icon;
                 name: item.icon;
                 tint: selected && focused ? Theme.selection-text : item.tint;
+                has-picture: item.has-picture;
+                picture: item.picture;
                 container: item.can-open && !Icons.folder(item.icon) && item.icon != "archive";
                 Tooltip {
                     text: @markdown("\{item.name + " · " + item.kind}");
@@ -578,6 +842,8 @@ component FileItem inherits Rectangle {
             y: (parent.height - self.height) / 2;
             name: item.icon;
             tint: selected && focused ? Theme.selection-text : item.tint;
+            has-picture: item.has-picture;
+            picture: item.picture;
             container: item.can-open && !Icons.folder(item.icon) && item.icon != "archive";
             Tooltip {
                 text: @markdown("\{item.can-open && !Icons.folder(item.icon) && item.icon != "archive" ? @tr("Contains files — double-click to open") : item.kind}");
@@ -639,6 +905,11 @@ component FileItem inherits Rectangle {
                 title: @tr("Open");
                 icon: @image-url("icons/menu/open.svg");
                 activated => { root.action("open"); }
+            }
+            if item.other-way > 0: MenuItem {
+                title: item.other-way == 1 ? @tr("Show the contents in the file list") : @tr("Open in its own window");
+                icon: item.other-way == 1 ? @image-url("icons/menu/folder.svg") : @image-url("icons/menu/expand.svg");
+                activated => { root.action("open-other"); }
             }
             if item.can-view: MenuItem {
                 title: @tr("Open in viewer");
@@ -784,6 +1055,26 @@ component FileItem inherits Rectangle {
                 activated => { root.action("search-name"); }
             }
             MenuSeparator { }
+if !root.history-mode: Menu {
+                title: @tr("Add to favourites");
+                icon: @image-url("icons/menu/star.svg");
+                MenuItem {
+                    title: @tr("Favourites");
+                    icon: @image-url("icons/menu/star.svg");
+                    activated => { root.action("favourite"); }
+                }
+                for folder in root.favourite-recent: MenuItem {
+                    title: folder;
+                    icon: @image-url("icons/menu/folder.svg");
+                    activated => { root.action("favourite:" + folder); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: @tr("Choose folder…");
+                    icon: @image-url("icons/menu/new-folder.svg");
+                    activated => { root.action("favourite-pick"); }
+                }
+            }
             MenuItem {
                 title: @tr("Copy name");
                 icon: @image-url("icons/menu/copy.svg");
@@ -1199,6 +1490,9 @@ export component AppWindow inherits Window {
     // Navigation
     in-out property <string> address;
     in property <[Crumb]> crumbs;
+    // The folders and archives in the place whose arrow in the address bar was clicked last.
+    in property <[CrumbChild]> crumb-children;
+    callback crumb-children-requested(string);
     in-out property <bool> address-editing;
     in property <bool> can-back;
     in property <bool> can-forward;
@@ -1211,6 +1505,45 @@ export component AppWindow inherits Window {
 
     // File list
     in property <[FileRow]> files;
+    // The file list as lines (headings of groups and rows), for the list and for the icon view.
+    in property <[ListLine]> list-lines;
+    in property <[TileLine]> tile-lines;
+    in property <[FileGroup]> file-groups;
+    // View → Group by (saved as `group_by`): 0 none, 1 file type, 2 category.
+    in property <int> group-by;
+    callback group-by-chosen(int);
+    callback group-toggled(int);
+    // Folds every group away (true) or shows them all.
+    callback groups-fold(bool);
+    // The icon view is now this many tiles wide.
+    callback tile-layout(int);
+    // The line of the list / of the icon view that shows a row.
+    callback list-line-of(int) -> int;
+    callback tile-line-of(int) -> int;
+    // Favourites: all of the open game, those without a group, and the groups.
+    in property <[FavouriteRow]> favourites;
+    in property <[FavouriteRow]> favourites-top;
+    in property <[FavouriteGroup]> favourite-groups;
+    // Opens the window that manages the favourites.
+    callback favourites-requested();
+    callback favourite-add();
+    callback favourite-import();
+    callback favourite-open(int);
+    callback favourite-remove(int);
+    // Moves a favourite one place up (-1) or down (1).
+    callback favourite-move(int, int);
+    // A favourite's new name and group.
+    callback favourite-edited(int, string, string);
+    // The favourite folders used last (context menu) and all of them as a tree under the top (folder dialog).
+    in property <[string]> favourite-recent;
+    in property <[FavouriteNode]> favourite-folders;
+    // Add to favourites → Choose folder…: the place to save and the folder it goes to.
+    in-out property <bool> favourite-pick-visible;
+    in property <string> favourite-pick-place;
+    in-out property <string> favourite-pick-folder;
+    callback favourite-pick-accepted(string);
+    // What the status bar says about the selection ("Selected: 2, 1.4 MB"), empty for none.
+    in property <string> selection-summary;
     in property <int> file-selected: -1;
     in property <int> sort-column: 0;
     in property <bool> sort-descending: false;
@@ -1320,9 +1653,6 @@ export component AppWindow inherits Window {
     in property <string> preview-progress-text;
     in-out property <bool> shortcuts-visible;
     // Legend dialog (Help → Legend…): marks, Info words, icons and file types.
-    in-out property <bool> legend-visible;
-    in property <[LegendRow]> legend-rows;
-    in-out property <string> legend-filter;
     // About dialog: version, licence notice, credits (NOTICE.md sections:
     // key = title, value = text) and the third-party crates.
     in-out property <bool> about-visible;
@@ -1337,6 +1667,9 @@ export component AppWindow inherits Window {
     in-out property <int> about-tab;
     // History opens in its own window (else in the file list).
     in-out property <bool> history-in-window: true;
+    // Texture dictionaries and audio containers open in a window of their own (else as a list).
+    in-out property <bool> own-windows: true;
+    callback own-windows-changed(bool);
 
     // Status / background task
     in property <string> status;
@@ -1441,13 +1774,21 @@ export component AppWindow inherits Window {
     // Import a natives.json for script disassembly.
     callback load-natives();
     callback legend-open();
-    callback legend-filter-edited(string);
+    // Help → Open log / Show log folder.
+    callback open-log();
+    callback open-log-folder();
+    // Settings: how much is logged (index into log-levels).
+    in property <[string]> log-levels;
+    in-out property <int> log-level-index;
+    callback log-level-changed(int);
     callback about-open();
     callback about-filter-edited(string);
     callback about-select(int);
     // "gpl", "agpl" or "notice": shows that text in the licences tab.
     callback about-show(string);
     callback about-open-source();
+    // Opens the Matrix room in the browser.
+    callback join-matrix();
     callback texture-add();
     callback texture-remove();
     callback cancel-task();
@@ -1458,6 +1799,8 @@ export component AppWindow inherits Window {
     callback setup-download-magic();
     /// The question before downloading CodeWalker's key blob is shown.
     in-out property <bool> setup-magic-ask;
+    /// The game needs a key blob and none was given: once downloaded, the setup goes on with it.
+    in-out property <bool> setup-magic-needed;
     callback setup-pick-detected(string);
     /// The detected install that matches the game directory ("" if none).
     in-out property <string> setup-detected-value;
@@ -1492,6 +1835,11 @@ export component AppWindow inherits Window {
     in property <string> asi-hint;
     callback asi-hint-fix();
     callback asi-hint-dismiss();
+    // A mods folder the game does not load: what is missing, and the offer to download it.
+    in property <string> mod-loader-hint;
+    in property <bool> mod-loader-busy;
+    callback mod-loader-install();
+    callback mod-loader-dismiss();
     // A new version: the notice above the file list (empty text: hidden).
     // update-state: 0 on offer, 1 downloading, 2 installed (restart to use it).
     in property <string> update-text;
@@ -1519,20 +1867,22 @@ export component AppWindow inherits Window {
     callback text-scale-chosen(float);
     // The file icons (View menu, saved as `icon_style`): colourful or line drawings.
     callback icon-style-chosen(bool);
-    // Search and filter fields, folded into a button until used.
-    in-out property <bool> search-open;
-    in-out property <string> search-text;
+    // The search has a window of its own; the filter field is folded into a button until used.
     // The query of the search results on show ("" when the list is not a search).
     in property <string> search-shown;
-    property <int> search-focus-tick;
+    // Opens the search window, searching for the text right away unless it is empty.
+    callback search-requested(string);
     in-out property <bool> filter-open;
     property <int> filter-focus-tick;
     // Icon view: tile and icon size, and how many tiles fit in a line.
     property <length> tile-icon: round((root.view-mode == 2 ? 72px : 40px) * Theme.text-scale / 1px) * 1px;
     property <length> tile-width: round((root.view-mode == 2 ? 136px : 100px) * Theme.text-scale / 1px) * 1px;
-    property <length> tile-height: root.tile-icon + Theme.font-body * 2.8 + Theme.font-small * 1.5 + 6 * Theme.space-xs;
-    property <int> per-line: root.view-mode == 0 ? 1 : max(1, floor((list-box.width - 16px) / root.tile-width));
+    // A whole number of pixels: with a fraction (148.9px) the ListView's scroll position never settles at some
+    // offsets, and Slint reports "long callback/instantiation chain detected".
+    property <length> tile-height: round((root.tile-icon + Theme.font-body * 2.8 + Theme.font-small * 1.5 + 6 * Theme.space-xs) / 1px) * 1px;
+    out property <int> per-line: root.view-mode == 0 ? 1 : max(1, floor((list-box.width - 16px) / root.tile-width));
     property <length> line-height: root.view-mode == 0 ? Theme.row-height : root.tile-height;
+    changed per-line => { root.tile-layout(root.per-line); }
     callback plugin-toggled(string, bool);
     callback open-plugin-folder();
     callback reload-plugins();
@@ -1544,7 +1894,6 @@ export component AppWindow inherits Window {
     in property <string> plugin-pkg-subtitle;
     in property <string> plugin-pkg-details;
     callback plugin-pkg-confirm();
-    in-out property <bool> settings-visible;
     // The configured game for the settings page: short name and folder.
     in property <string> settings-game;
     in property <string> settings-game-dir;
@@ -1585,6 +1934,13 @@ export component AppWindow inherits Window {
     property <length> col-size-width: 72px;
     property <length> col-info-width: 96px;
     property <length> preview-width: 460px;
+    // The info and preview pane on the right can be hidden (View → Preview pane, F9).
+    in-out property <bool> preview-visible: true;
+    callback preview-visible-changed(bool);
+    public function toggle-preview() {
+        root.preview-visible = !root.preview-visible;
+        root.preview-visible-changed(root.preview-visible);
+    }
     property <bool> has-selection: root.file-selected >= 0;
     property <bool> can-view: (root.model-mode || (root.has-image && root.image-viewable)) && !root.audio-mode;
     property <bool> can-edit: root.edit-mode && !root.busy && !root.textures-locked;
@@ -1612,17 +1968,19 @@ export component AppWindow inherits Window {
         root.game-chooser-visible = true;
     }
 
+    // Opens the settings window on a tab (0 appearance, 1 game, 2 behaviour, 3 plugins).
+    callback settings-requested(int);
+
     public function open-settings() {
-        root.accent-hex = root.color-hex(Theme.accent);
-        root.settings-visible = true;
+        root.settings-requested(root.settings-tab);
     }
 
     public function open-settings-at(tab: int) {
         root.settings-tab = tab;
-        root.open-settings();
+        root.settings-requested(tab);
     }
 
-    function set-theme(mode: int) {
+    public function set-theme(mode: int) {
         root.theme-mode = mode;
         root.theme-changed(mode);
     }
@@ -1642,44 +2000,43 @@ export component AppWindow inherits Window {
             return;
         }
         // One row of context stays visible above and below the selection.
-        if (max(0, i - 1) * Theme.row-height < -list.content-y) {
-            list.content-y = -max(0, i - 1) * Theme.row-height;
-        } else if ((i + 2) * Theme.row-height > list.visible-height - list.content-y) {
-            list.content-y = min(0, list.visible-height - min(i + 2, root.files.length) * Theme.row-height);
+        let n = root.list-line-of(i);
+        if (max(0, n - 1) * Theme.row-height < -list.content-y) {
+            list.content-y = -max(0, n - 1) * Theme.row-height;
+        } else if ((n + 2) * Theme.row-height > list.visible-height - list.content-y) {
+            list.content-y = min(0, list.visible-height - min(n + 2, root.list-lines.length) * Theme.row-height);
         }
     }
 
     // The same for the icon view: scrolls to the line of tile `i`.
     function reveal-tile(i: int) {
-        let line = floor(i / root.per-line);
-        let lines = ceil(root.files.length / root.per-line);
-        if (line * root.tile-height < -grid.content-y) {
-            grid.content-y = -line * root.tile-height;
-        } else if ((line + 1) * root.tile-height > grid.visible-height - grid.content-y) {
-            grid.content-y = min(0, grid.visible-height - min(line + 1, lines) * root.tile-height);
+        let line = root.tile-line-of(i);
+        if (line < 0 || line >= root.tile-lines.length) {
+            return;
+        }
+        // Headings are as high as a row of the list, the other lines as high as a tile.
+        let headers = root.tile-lines[line].headers-before;
+        let top = headers * Theme.row-height + (line - headers) * root.tile-height;
+        if (top < -grid.content-y) {
+            grid.content-y = -top;
+        } else if (top + root.tile-height > grid.visible-height - grid.content-y) {
+            grid.content-y = min(0, grid.visible-height - top - root.tile-height);
         }
     }
 
-    function set-view(mode: int) {
+    public function set-view(mode: int) {
         root.view-mode = mode;
         root.view-mode-changed(mode);
         root.reveal-row(root.file-selected);
     }
 
     public function open-search() {
-        root.search-open = true;
-        root.search-focus-tick += 1;
+        root.search-requested("");
     }
 
     public function open-filter() {
         root.filter-open = true;
         root.filter-focus-tick += 1;
-    }
-
-    // The × of the search field: folds it and clears the text (shown results stay).
-    public function close-search() {
-        root.search-text = "";
-        root.search-open = false;
     }
 
     // The × of the filter field and Escape in it: shows the whole list again and folds.
@@ -1873,7 +2230,8 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: root.mods-overlay ? @tr("✓ Show mods overlay") : @tr("Show mods overlay");
+                title: @tr("Show mods overlay");
+                icon: root.mods-overlay ? @image-url("icons/menu/check.svg") : @image-url("");
                 enabled: root.mods-available;
                 activated => {
                     root.mods-overlay = !root.mods-overlay;
@@ -1886,7 +2244,8 @@ export component AppWindow inherits Window {
                 activated => { root.show-changes(); }
             }
             MenuItem {
-                title: (root.history-in-window ? "✓ " : "") + @tr("History in its own window");
+                title: @tr("History in its own window");
+                icon: root.history-in-window ? @image-url("icons/menu/check.svg") : @image-url("");
                 activated => {
                     root.history-in-window = !root.history-in-window;
                     root.history-window-changed(root.history-in-window);
@@ -1900,50 +2259,91 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: (root.view-mode == 0 ? "✓ " : "") + @tr("List");
-                icon: @image-url("icons/menu/view-list.svg");
+                title: @tr("List");
+                icon: root.view-mode == 0 ? @image-url("icons/menu/check.svg") : @image-url("icons/menu/view-list.svg");
                 shortcut: @keys(Control + "1");
                 activated => { root.set-view(0); }
             }
             MenuItem {
-                title: (root.view-mode == 1 ? "✓ " : "") + @tr("Icons");
-                icon: @image-url("icons/menu/view-grid.svg");
+                title: @tr("Icons");
+                icon: root.view-mode == 1 ? @image-url("icons/menu/check.svg") : @image-url("icons/menu/view-grid.svg");
                 shortcut: @keys(Control + "2");
                 activated => { root.set-view(1); }
             }
             MenuItem {
-                title: (root.view-mode == 2 ? "✓ " : "") + @tr("Large icons");
-                icon: @image-url("icons/menu/view-large.svg");
+                title: @tr("Large icons");
+                icon: root.view-mode == 2 ? @image-url("icons/menu/check.svg") : @image-url("icons/menu/view-large.svg");
                 shortcut: @keys(Control + "3");
                 activated => { root.set-view(2); }
+            }
+            MenuItem {
+                title: @tr("Preview pane");
+                icon: root.preview-visible ? @image-url("icons/menu/check.svg") : @image-url("");
+                shortcut: @keys(F9);
+                activated => { root.toggle-preview(); }
+            }
+            Menu {
+                title: @tr("Group by");
+                MenuItem {
+                    title: @tr("File type");
+                    icon: root.group-by == 1 ? @image-url("icons/menu/check.svg") : @image-url("");
+                    activated => { root.group-by-chosen(1); }
+                }
+                MenuItem {
+                    title: @tr("Category");
+                    icon: root.group-by == 2 ? @image-url("icons/menu/check.svg") : @image-url("");
+                    activated => { root.group-by-chosen(2); }
+                }
+                MenuItem {
+                    title: @tr("Nothing");
+                    icon: root.group-by == 0 ? @image-url("icons/menu/check.svg") : @image-url("");
+                    activated => { root.group-by-chosen(0); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: @tr("Fold all groups");
+                    enabled: root.file-groups.length > 0;
+                    activated => { root.groups-fold(true); }
+                }
+                MenuItem {
+                    title: @tr("Show all groups");
+                    enabled: root.file-groups.length > 0;
+                    activated => { root.groups-fold(false); }
+                }
             }
             Menu {
                 title: @tr("File icons");
                 MenuItem {
-                    title: (Theme.colour-icons ? "✓ " : "") + @tr("Colourful");
+                    title: @tr("Colourful");
+                    icon: Theme.colour-icons ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.icon-style-chosen(true); }
                 }
                 MenuItem {
-                    title: (!Theme.colour-icons ? "✓ " : "") + @tr("Line drawings");
+                    title: @tr("Line drawings");
+                    icon: !Theme.colour-icons ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.icon-style-chosen(false); }
                 }
             }
             Menu {
                 title: @tr("Text size");
                 MenuItem {
-                    title: (Theme.text-scale < 0.95 ? "✓ " : "") + @tr("Small");
+                    title: @tr("Small");
+                    icon: Theme.text-scale < 0.95 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.text-scale-chosen(0.9); }
                 }
                 MenuItem {
-                    title: (Theme.text-scale >= 0.95 && Theme.text-scale < 1.05 ? "✓ " : "") + @tr("Normal");
+                    title: @tr("Normal");
+                    icon: Theme.text-scale >= 0.95 && Theme.text-scale < 1.05 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.text-scale-chosen(1.0); }
                 }
                 MenuItem {
-                    title: (Theme.text-scale >= 1.05 && Theme.text-scale < 1.2 ? "✓ " : "") + @tr("Large");
+                    title: @tr("Large");
+                    icon: Theme.text-scale >= 1.05 && Theme.text-scale < 1.2 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.text-scale-chosen(1.15); }
                 }
                 MenuItem {
-                    title: (Theme.text-scale >= 1.2 ? "✓ " : "") + @tr("Larger");
+                    title: @tr("Larger");
+                    icon: Theme.text-scale >= 1.2 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.text-scale-chosen(1.3); }
                 }
             }
@@ -1951,15 +2351,18 @@ export component AppWindow inherits Window {
             Menu {
                 title: @tr("Theme");
                 MenuItem {
-                    title: (root.theme-mode == 0 ? "✓ " : "") + @tr("System");
+                    title: @tr("System");
+                    icon: root.theme-mode == 0 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.set-theme(0); }
                 }
                 MenuItem {
-                    title: (root.theme-mode == 1 ? "✓ " : "") + @tr("Light");
+                    title: @tr("Light");
+                    icon: root.theme-mode == 1 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.set-theme(1); }
                 }
                 MenuItem {
-                    title: (root.theme-mode == 2 ? "✓ " : "") + @tr("Dark");
+                    title: @tr("Dark");
+                    icon: root.theme-mode == 2 ? @image-url("icons/menu/check.svg") : @image-url("");
                     activated => { root.set-theme(2); }
                 }
             }
@@ -2005,6 +2408,49 @@ export component AppWindow inherits Window {
                 icon: @image-url("icons/menu/search.svg");
                 shortcut: @keys(Control + Shift + F);
                 activated => { root.open-filter(); }
+            }
+        }
+        Menu {
+            title: @tr("Favourites");
+            MenuItem {
+                title: @tr("Add this place");
+                shortcut: @keys(Control + D);
+                enabled: !root.search-mode && !root.history-mode;
+                activated => { root.favourite-add(); }
+            }
+            MenuItem {
+                title: @tr("Import from OpenIV…");
+                activated => { root.favourite-import(); }
+            }
+            MenuItem {
+                title: @tr("Manage…");
+                enabled: root.favourites.length > 0;
+                activated => { root.favourites-requested(); }
+            }
+            MenuSeparator { }
+            if root.favourites.length == 0: MenuItem {
+                title: @tr("No favourites yet");
+                enabled: false;
+            }
+            for g in root.favourite-groups: Menu {
+                title: g.title;
+                icon: @image-url("icons/menu/folder.svg");
+                for sg in g.subgroups: Menu {
+                    title: sg.title;
+                    icon: @image-url("icons/menu/folder.svg");
+                    for f in sg.items: MenuItem {
+                        title: f.name;
+                        activated => { root.favourite-open(f.index); }
+                    }
+                }
+                for f in g.items: MenuItem {
+                    title: f.name;
+                    activated => { root.favourite-open(f.index); }
+                }
+            }
+            for f in root.favourites-top: MenuItem {
+                title: f.name;
+                activated => { root.favourite-open(f.index); }
             }
         }
         Menu {
@@ -2062,6 +2508,20 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: @tr("Check for updates…");
                 activated => { root.update-check-now(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Open log");
+                activated => { root.open-log(); }
+            }
+            MenuItem {
+                title: @tr("Show log folder");
+                activated => { root.open-log-folder(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Join on Matrix…");
+                activated => { root.join-matrix(); }
             }
             MenuItem {
                 title: @tr("About OpenRAGE");
@@ -2147,10 +2607,12 @@ export component AppWindow inherits Window {
                             padding-right: Theme.space-xs;
                             alignment: start;
                             for c[i] in root.crumbs: HorizontalLayout {
-                                if i > 0: Text {
-                                    text: "›";
-                                    vertical-alignment: center;
-                                    color: Theme.text-faint;
+                                if i > 0: CrumbArrow {
+                                    path: root.crumbs[i - 1].path;
+                                    label: root.crumbs[i - 1].label;
+                                    children: root.crumb-children;
+                                    requested(path) => { root.crumb-children-requested(path); }
+                                    navigate(path) => { root.navigate(path); }
                                 }
                                 Rectangle {
                                     max-width: 240px;
@@ -2174,53 +2636,132 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                                if i == root.crumbs.length - 1 && !root.search-mode && !root.history-mode: CrumbArrow {
+                                    path: c.path;
+                                    label: c.label;
+                                    children: root.crumb-children;
+                                    requested(path) => { root.crumb-children-requested(path); }
+                                    navigate(path) => { root.navigate(path); }
+                                }
                             }
                         }
                     }
                 }
-                if !root.search-open: IconButton {
+                IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("icons/search.svg");
                     tint: root.search-shown != "" ? Theme.accent : Theme.text;
                     label: root.search-shown != "" ? @tr("Results for \"{}\" — click to search again (Ctrl+F)", root.search-shown) : @tr("Search names, hashes, text… (Ctrl+F)");
-                    clicked => { root.open-search(); }
-                }
-                if root.search-open: Rectangle {
-                    width: 280px;
-                    min-height: 32px;
-                    FocusScope {
-                        KeyBinding {
-                            keys: @keys(Escape);
-                            activated => { root.search-open = false; }
-                        }
-                        search-edit := LineEdit {
-                            x: 0px;
-                            width: parent.width - 30px;
-                            height: parent.height;
-                            text <=> root.search-text;
-                            placeholder-text: @tr("Search names, hashes, text…");
-                            accessible-label: @tr("Search");
-                            accepted(text) => { root.search(text); }
-                            property <int> tick: root.search-focus-tick;
-                            changed tick => { self.focus(); }
-                            init => { self.focus(); }
-                            // Folds back into the button when left empty.
-                            changed has-focus => {
-                                if (!self.has-focus && self.text == "") {
-                                    root.search-open = false;
-                                }
-                            }
-                        }
-                        IconButton {
-                            x: parent.width - self.width;
-                            y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/close.svg");
-                            label: @tr("Close the search");
-                            clicked => { root.close-search(); }
-                        }
-                    }
+                    clicked => { root.search-requested(root.search-shown); }
                 }
                 VSeparator { }
+                Button {
+                    text: root.edit-mode ? @tr("Editing") : @tr("Read-only");
+                    icon: root.edit-mode ? @image-url("icons/unlock.svg") : @image-url("icons/lock.svg");
+                    colorize-icon: true;
+                    checkable: true;
+                    checked: root.edit-mode;
+                    clicked => {
+                        self.checked = root.edit-mode;
+                        root.toggle-edit-mode();
+                    }
+                    Tooltip {
+                        text: @markdown("\{@tr("Edit mode: changes to archives are only possible when unlocked")}");
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+
+        // Action bar: what the Edit menu offers for the folder and the selection, as icons.
+        Rectangle {
+            background: Theme.surface;
+            HorizontalLayout {
+                padding: 2px;
+                padding-left: Theme.space-m;
+                padding-right: Theme.space-m;
+                spacing: 2px;
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/new-folder.svg");
+                    label: @tr("New folder…");
+                    enabled: root.archive-mode && root.can-edit;
+                    clicked => { root.archive-new-folder(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/import.svg");
+                    label: root.texture-mode ? @tr("Add texture…") : @tr("Import files…");
+                    enabled: (root.archive-mode || root.texture-mode) && root.can-edit;
+                    clicked => { if (root.texture-mode) { root.texture-add(); } else { root.archive-import(); } }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/replace.svg");
+                    label: @tr("Replace…");
+                    enabled: ((root.archive-mode && root.entry-selected) || (root.texture-mode && root.texture-selected)) && root.can-edit;
+                    clicked => { root.replace-selected(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/rename.svg");
+                    label: @tr("Rename… (F2)");
+                    enabled: root.archive-mode && root.entry-selected && root.can-edit;
+                    clicked => { root.archive-rename(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/trash.svg");
+                    label: root.texture-mode ? @tr("Remove texture") : @tr("Delete (Del)");
+                    enabled: ((root.archive-mode && root.entry-selected) || (root.texture-mode && root.texture-selected)) && root.can-edit;
+                    clicked => { root.delete-selected(); }
+                }
+                VSeparator { }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/extract.svg");
+                    label: @tr("Extract…");
+                    enabled: root.can-extract && !root.busy;
+                    clicked => { root.extract-selected(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/open.svg");
+                    label: @tr("Open in viewer");
+                    enabled: root.can-view;
+                    clicked => { root.open-viewer(); }
+                }
+                VSeparator { }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/undo.svg");
+                    label: root.can-undo ? @tr("Undo: {}", root.undo-label) : @tr("Undo");
+                    enabled: root.can-undo && root.can-edit;
+                    clicked => { root.undo(); }
+                }
+                VSeparator { }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/chevron-right.svg");
+                    label: @tr("Fold all groups");
+                    enabled: root.file-groups.length > 0;
+                    clicked => { root.groups-fold(true); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/chevron-down.svg");
+                    label: @tr("Show all groups");
+                    enabled: root.file-groups.length > 0;
+                    clicked => { root.groups-fold(false); }
+                }
+                // The rest of the bar, on the right: the mods view, the history, packages and the settings.
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
                 if root.mods-available: Button {
                     text: @tr("Mods");
                     checkable: true;
@@ -2244,27 +2785,6 @@ export component AppWindow inherits Window {
                     clicked => { root.show-history(); }
                 }
                 VSeparator { }
-                Button {
-                    text: root.edit-mode ? @tr("Editing") : @tr("Read-only");
-                    icon: root.edit-mode ? @image-url("icons/unlock.svg") : @image-url("icons/lock.svg");
-                    colorize-icon: true;
-                    checkable: true;
-                    checked: root.edit-mode;
-                    clicked => {
-                        self.checked = root.edit-mode;
-                        root.toggle-edit-mode();
-                    }
-                    Tooltip {
-                        text: @markdown("\{@tr("Edit mode: changes to archives are only possible when unlocked")}");
-                    }
-                }
-                Button {
-                    text: @tr("Extract…");
-                    icon: @image-url("icons/extract.svg");
-                    colorize-icon: true;
-                    enabled: root.can-extract && !root.busy;
-                    clicked => { root.extract-selected(); }
-                }
                 Button {
                     text: @tr("Install .oiv…");
                     icon: @image-url("icons/package.svg");
@@ -2296,6 +2816,46 @@ export component AppWindow inherits Window {
             folder: root.overlay-folder;
             in-game: root.write-in-game;
             lock => { root.edit-mode = false; }
+        }
+
+        if root.mod-loader-hint != "": Rectangle {
+            background: Theme.accent-subtle;
+            accessible-role: groupbox;
+            accessible-label: @tr("Mods folder loader");
+            HorizontalLayout {
+                padding: Theme.space-s;
+                padding-left: Theme.space-l;
+                spacing: Theme.space-s;
+                Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    source: @image-url("icons/warning.svg");
+                    colorize: Theme.text;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    text: root.mod-loader-hint;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: root.mod-loader-busy ? @tr("Downloading…") : @tr("Download and install");
+                        primary: true;
+                        enabled: !root.mod-loader-busy;
+                        clicked => { root.mod-loader-install(); }
+                    }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/close.svg");
+                    label: @tr("Dismiss the mods folder hint (for this game)");
+                    clicked => { root.mod-loader-dismiss(); }
+                }
+            }
         }
 
         if root.asi-hint != "": Rectangle {
@@ -2392,6 +2952,7 @@ export component AppWindow inherits Window {
                             duplicable: root.tree-duplicate;
                             can-edit: root.can-edit;
                             overlay-folder: root.overlay-folder;
+                            favourite-recent: root.favourite-recent;
                             toggle => { root.tree-toggle(i); }
                             activate => { root.tree-activate(i); }
                             action(a) => { root.tree-action(i, a); }
@@ -2498,6 +3059,14 @@ export component AppWindow inherits Window {
                             active: root.view-mode == 2;
                             clicked => { root.set-view(2); }
                         }
+                        VSeparator { }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/panel-right.svg");
+                            label: root.preview-visible ? @tr("Hide the preview (F9)") : @tr("Show the preview (F9)");
+                            active: root.preview-visible;
+                            clicked => { root.toggle-preview(); }
+                        }
                     }
                 }
 
@@ -2547,36 +3116,6 @@ export component AppWindow inherits Window {
                         enabled: root.can-edit;
                         clicked => { root.archive-import(); }
                     }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/new-folder.svg");
-                        label: @tr("New folder… (Ctrl+Shift+N)");
-                        enabled: root.can-edit;
-                        clicked => { root.archive-new-folder(); }
-                    }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/replace.svg");
-                        label: @tr("Replace…");
-                        enabled: root.entry-selected && root.can-edit;
-                        clicked => { root.archive-replace(); }
-                    }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/rename.svg");
-                        label: @tr("Rename… (F2)");
-                        enabled: root.entry-selected && root.can-edit;
-                        clicked => { root.archive-rename(); }
-                    }
-                    if root.edit-mode: VSeparator { }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/trash.svg");
-                        tint: Theme.danger;
-                        label: @tr("Delete (Del)");
-                        enabled: root.entry-selected && root.can-edit;
-                        clicked => { root.archive-delete(); }
-                    }
                 }
                 if root.texture-mode && root.textures-locked: ContextBar {
                     title: root.textures-game != "" ? @tr("{} textures", root.textures-game) : @tr("Particle textures");
@@ -2616,22 +3155,6 @@ export component AppWindow inherits Window {
                         primary: true;
                         enabled: root.can-edit;
                         clicked => { root.texture-add(); }
-                    }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/replace.svg");
-                        label: @tr("Replace…");
-                        enabled: root.texture-selected && root.can-edit;
-                        clicked => { root.texture-replace(); }
-                    }
-                    if root.edit-mode: VSeparator { }
-                    if root.edit-mode: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/trash.svg");
-                        tint: Theme.danger;
-                        label: @tr("Remove (Del)");
-                        enabled: root.texture-selected && root.can-edit;
-                        clicked => { root.texture-remove(); }
                     }
                 }
                 if root.audio-mode-folder: ContextBar {
@@ -2795,14 +3318,24 @@ export component AppWindow inherits Window {
                                 }
                                 list := ListView {
                                     visible: root.view-mode == 0;
-                                    for row[i] in root.files: FileItem {
-                                        item: row;
+                                    for line in root.list-lines: Rectangle {
+                                        height: Theme.row-height;
+                                        property <int> i: line.row;
+                                        property <FileRow> file: root.files[max(0, line.row)];
+                                        if line.header >= 0: GroupHeader {
+                                            width: 100%;
+                                            group: root.file-groups[line.header];
+                                            toggle => { root.group-toggled(line.header); }
+                                        }
+                                        if line.header < 0: FileItem {
+                                        width: 100%;
+                                        item: file;
                                         wide-kind: root.search-mode;
                                         kind-width: root.search-mode ? root.col-location-width : root.col-kind-width;
                                         size-width: root.col-size-width;
                                         info-width: root.col-info-width;
                                         odd: Math.mod(i, 2) == 1;
-                                        selected: root.marked-count > 0 ? row.marked : i == root.file-selected;
+                                        selected: root.marked-count > 0 ? file.marked : i == root.file-selected;
                                         marked-count: root.marked-count;
                                         marked-textures: root.marked-textures;
                                         marked-xml: root.marked-xml;
@@ -2813,6 +3346,7 @@ export component AppWindow inherits Window {
                                         history-mode: root.history-mode;
                                         can-edit: root.can-edit;
                                         overlay-folder: root.overlay-folder;
+                                        favourite-recent: root.favourite-recent;
                                         select => {
                                             list-scope.focus();
                                             root.file-select(i);
@@ -2826,18 +3360,26 @@ export component AppWindow inherits Window {
                                             list-scope.focus();
                                             root.row-action(i, a);
                                         }
+                                        }
                                     }
                                 }
                                 // Icon view: lines of tiles (a ListView, so only the visible lines exist).
                                 grid := ListView {
                                     visible: root.view-mode != 0;
-                                    for line in root.view-mode == 0 ? 0 : ceil(root.files.length / root.per-line): HorizontalLayout {
+                                    for line in root.tile-lines: Rectangle {
+                                        height: line.header >= 0 ? Theme.row-height : root.tile-height;
+                                        if line.header >= 0: GroupHeader {
+                                            width: 100%;
+                                            group: root.file-groups[line.header];
+                                            toggle => { root.group-toggled(line.header); }
+                                        }
+                                        if line.header < 0 && root.view-mode != 0: HorizontalLayout {
                                         padding-left: Theme.space-xs;
                                         alignment: start;
-                                        for c in root.per-line: Rectangle {
+                                        for c in line.count: Rectangle {
                                             width: root.tile-width;
                                             height: root.tile-height;
-                                            property <int> i: line * root.per-line + c;
+                                            property <int> i: line.start + c;
                                             if i < root.files.length: FileItem {
                                                 x: 2px;
                                                 y: 2px;
@@ -2856,6 +3398,7 @@ export component AppWindow inherits Window {
                                                 history-mode: root.history-mode;
                                                 can-edit: root.can-edit;
                                                 overlay-folder: root.overlay-folder;
+                                                favourite-recent: root.favourite-recent;
                                                 select => {
                                                     list-scope.focus();
                                                     root.file-select(i);
@@ -2871,10 +3414,11 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
+                                        }
                                     }
                                 }
                                 // Empty states
-                                if root.files.length == 0 && !root.busy: VerticalLayout {
+                                if root.files.length == 0 && root.file-groups.length == 0 && !root.busy: VerticalLayout {
                                     alignment: center;
                                     spacing: Theme.space-xs;
                                     padding: Theme.space-xl;
@@ -2892,10 +3436,29 @@ export component AppWindow inherits Window {
                                         horizontal-alignment: center;
                                         wrap: word-wrap;
                                         color: Theme.text-faint;
-                                        text: root.filter != "" ? @tr("Clear the filter to see all items.")
+                                        text: root.filter != "" ? @tr("The filter only looks at the items of this list.")
                                             : root.search-mode ? @tr("Try another term, a hash such as 0xB779A091, or search all languages.")
                                             : root.history-mode ? @tr("Changes you make to archives and installed packages appear here and can be undone.")
                                             : root.archive-mode ? @tr("Import files or drop them here.") : @tr("Drop files here to copy them.");
+                                    }
+                                    // Nothing here matches the filter: the search looks everywhere.
+                                    if root.filter != "": HorizontalLayout {
+                                        alignment: center;
+                                        spacing: Theme.space-s;
+                                        padding-top: Theme.space-s;
+                                        Button {
+                                            text: @tr("Search “{}” in all archives", root.filter);
+                                            icon: @image-url("icons/search.svg");
+                                            colorize-icon: true;
+                                            primary: true;
+                                            clicked => { root.search-requested(root.filter); }
+                                        }
+                                        Button {
+                                            text: @tr("Clear the filter");
+                                            icon: @image-url("icons/close.svg");
+                                            colorize-icon: true;
+                                            clicked => { root.close-filter(); }
+                                        }
                                     }
                                 }
                             }
@@ -2904,14 +3467,15 @@ export component AppWindow inherits Window {
                 }
             }
 
-            Splitter {
+            if root.preview-visible: Splitter {
                 dragged(d) => { root.preview-width = max(280px, min(root.width / 2, root.preview-width - d)); }
             }
 
             // Info + preview
             VerticalLayout {
-                width: root.preview-width;
-                padding: Theme.space-l;
+                visible: root.preview-visible;
+                width: root.preview-visible ? root.preview-width : 0px;
+                padding: root.preview-visible ? Theme.space-l : 0px;
                 padding-top: Theme.space-m;
                 spacing: Theme.space-m;
 
@@ -3240,9 +3804,10 @@ export component AppWindow inherits Window {
                     if !root.has-image && root.preview-text != "": ScrollView {
                         content-width: max(self.visible-width, preview.preferred-width + 16px);
                         content-height: max(self.visible-height, preview.preferred-height + 16px);
-                        preview := Text {
+                        preview := CopyText {
                             x: 8px;
                             y: 8px;
+                            single-line: false;
                             text: root.preview-text;
                             font-family: root.mono-font;
                             font-size: 12px * Theme.text-scale;
@@ -3443,14 +4008,31 @@ export component AppWindow inherits Window {
                 spacing: Theme.space-m;
                 height: 30px;
                 Text {
-                    horizontal-stretch: 1;
-                    text: root.status;
+                    text: @tr("{} items shown", root.files.length);
                     font-size: Theme.font-small;
                     vertical-alignment: center;
-                    overflow: elide;
-                    color: root.status-is-error ? Theme.danger : Theme.text-muted;
-                    accessible-role: text;
-                    accessible-label: root.status-is-error ? @tr("Error: {}", root.status) : root.status;
+                    color: Theme.text-muted;
+                }
+                if root.selection-summary != "": VSeparator { }
+                if root.selection-summary != "": Text {
+                    text: root.selection-summary;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    color: Theme.text-muted;
+                }
+                VSeparator { }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    CopyText {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.status;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                        color: root.status-is-error ? Theme.danger : Theme.text-muted;
+                        accessible-label: root.status-is-error ? @tr("Error: {}", root.status) : root.status;
+                    }
                     Tooltip {
                         text: @markdown("\{root.status}");
                     }
@@ -3697,6 +4279,78 @@ export component AppWindow inherits Window {
         init => { prompt-edit.focus(); }
     }
 
+    // Add to favourites → Choose folder…
+    if root.favourite-pick-visible: Dialog {
+        title: @tr("Add to favourites");
+        subtitle: root.favourite-pick-place;
+        panel-width: 420px;
+        panel-height: 420px;
+        close => { root.favourite-pick-visible = false; }
+        Text {
+            text: @tr("Pick a folder or type the name of a new one; “/” makes a folder inside another, e.g. Cars / Sports.");
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for folder in root.favourite-folders: Rectangle {
+                    height: Theme.row-height;
+                    border-radius: Theme.radius-s;
+                    background: folder.group == root.favourite-pick-folder ? Theme.accent-subtle : folder-area.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: folder.group == "" ? @tr("Favourites") : folder.group;
+                    accessible-item-selected: folder.group == root.favourite-pick-folder;
+                    folder-area := TouchArea {
+                        clicked => { root.favourite-pick-folder = folder.group; }
+                        double-clicked => { root.favourite-pick-accepted(folder.group); }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.space-s + folder.depth * 18px;
+                        padding-right: Theme.space-s;
+                        spacing: Theme.space-s;
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            source: folder.group == "" ? @image-url("icons/menu/star.svg") : @image-url("icons/menu/folder.svg");
+                            colorize: Theme.text-muted;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: folder.group == "" ? @tr("Favourites") : folder.title;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            font-weight: folder.group == "" ? 600 : 400;
+                            color: Theme.text;
+                        }
+                    }
+                }
+            }
+        }
+        folder-edit := LineEdit {
+            text <=> root.favourite-pick-folder;
+            placeholder-text: @tr("Favourites (no folder)");
+            accessible-label: @tr("Folder of the favourite");
+            accepted(text) => { root.favourite-pick-accepted(text); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.space-s;
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.favourite-pick-visible = false; }
+            }
+            Button {
+                text: @tr("Add");
+                primary: true;
+                clicked => { root.favourite-pick-accepted(root.favourite-pick-folder); }
+            }
+        }
+        init => { folder-edit.focus(); }
+    }
+
     // Keyboard shortcuts
     if root.shortcuts-visible: Dialog {
         title: @tr("Keyboard shortcuts");
@@ -3749,83 +4403,6 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             vertical-stretch: 1;
-        }
-    }
-
-    // Legend: what the marks, the Info words, the icons and the file types mean.
-    if root.legend-visible: Dialog {
-        title: @tr("Legend");
-        subtitle: @tr("What the marks, abbreviations, icons and file types in the list mean");
-        panel-width: 760px;
-        panel-height: 640px;
-        close => { root.legend-visible = false; }
-        LineEdit {
-            placeholder-text: @tr("Filter the legend");
-            accessible-label: @tr("Filter the legend");
-            text <=> root.legend-filter;
-            edited(t) => { root.legend-filter-edited(t); }
-        }
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                spacing: Theme.space-xs;
-                for row in root.legend-rows: Rectangle {
-                    VerticalLayout {
-                        if row.level == 1: Text {
-                            text: row.word;
-                            font-size: Theme.font-title;
-                            font-weight: 700;
-                            color: Theme.text;
-                        }
-                        if row.level == 2: Text {
-                            text: row.word;
-                            font-weight: 600;
-                            color: Theme.text-muted;
-                        }
-                        if row.level == 0: HorizontalLayout {
-                            spacing: Theme.space-m;
-                            Rectangle {
-                                width: 28px;
-                                if row.mark > 0: Rectangle {
-                                    x: 4px;
-                                    y: 4px;
-                                    width: 6px;
-                                    height: 20px;
-                                    border-radius: 2px;
-                                    background: Theme.mark-color(row.mark);
-                                }
-                                if row.icon != "": FormatIcon {
-                                    name: row.icon;
-                                    tint: row.tint;
-                                    container: row.container;
-                                }
-                            }
-                            VerticalLayout {
-                                width: 190px;
-                                alignment: start;
-                                Text {
-                                    text: row.word;
-                                    font-weight: 600;
-                                    wrap: word-wrap;
-                                    color: Theme.text;
-                                }
-                                if row.detail != "": Text {
-                                    text: row.detail;
-                                    font-size: Theme.font-small;
-                                    wrap: word-wrap;
-                                    color: Theme.text-muted;
-                                }
-                            }
-                            Text {
-                                horizontal-stretch: 1;
-                                text: row.meaning;
-                                wrap: word-wrap;
-                                color: Theme.text;
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -4064,425 +4641,6 @@ export component AppWindow inherits Window {
     }
 
     // Settings: appearance, game, behaviour and plugins, one tab each.
-    if root.settings-visible: Dialog {
-        title: @tr("Settings");
-        panel-width: 560px;
-        panel-height: 560px;
-        closable: true;
-        close => { root.settings-visible = false; }
-        property <color> chosen: root.parse-hex(root.accent-hex);
-        TabWidget {
-            vertical-stretch: 1;
-            current-index <=> root.settings-tab;
-            Tab {
-                title: @tr("Appearance");
-                ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: Theme.space-m;
-                        padding: Theme.space-m;
-                        padding-left: 0;
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Text {
-                                width: 120px;
-                                text: @tr("Theme");
-                                vertical-alignment: center;
-                                color: Theme.text-muted;
-                            }
-                            Button {
-                                text: @tr("System");
-                                primary: root.theme-mode == 0;
-                                clicked => { root.set-theme(0); }
-                            }
-                            Button {
-                                text: @tr("Light");
-                                primary: root.theme-mode == 1;
-                                clicked => { root.set-theme(1); }
-                            }
-                            Button {
-                                text: @tr("Dark");
-                                primary: root.theme-mode == 2;
-                                clicked => { root.set-theme(2); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Text {
-                                width: 120px;
-                                text: @tr("Accent color");
-                                vertical-alignment: center;
-                                color: Theme.text-muted;
-                            }
-                            Button {
-                                text: @tr("OpenRAGE orange");
-                                primary: Theme.accent-mode == 1;
-                                clicked => { root.accent-chosen(1, Theme.accent-custom); }
-                            }
-                            Button {
-                                text: @tr("System default");
-                                primary: Theme.accent-mode == 0;
-                                clicked => { root.accent-chosen(0, Theme.accent-custom); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            padding-left: 120px + Theme.space-s;
-                            for c in [#c2410c, #2563eb, #0891b2, #16a34a, #9333ea, #db2777, #ca8a04]: Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                border-radius: 14px;
-                                background: c;
-                                border-width: Theme.accent-mode == 2 && Theme.accent-custom == c ? 3px : 0px;
-                                border-color: Theme.text;
-                                accessible-role: button;
-                                accessible-label: root.color-hex(c);
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.accent-hex = root.color-hex(c);
-                                        root.accent-chosen(2, c);
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            padding-left: 120px + Theme.space-s;
-                            Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                border-radius: Theme.radius;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                background: chosen;
-                            }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                text <=> root.accent-hex;
-                                accessible-label: @tr("Own color as #rrggbb");
-                                placeholder-text: @tr("Own color, e.g. #c2410c");
-                                accepted => {
-                                    if (chosen.alpha > 0) {
-                                        root.accent-chosen(2, chosen);
-                                    }
-                                }
-                            }
-                            Button {
-                                text: @tr("Use");
-                                enabled: chosen.alpha > 0;
-                                clicked => { root.accent-chosen(2, chosen); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Text {
-                                width: 120px;
-                                text: @tr("Text size");
-                                vertical-alignment: center;
-                                color: Theme.text-muted;
-                            }
-                            for s[i] in [{ label: @tr("Small"), scale: 0.9 }, { label: @tr("Normal"), scale: 1.0 }, { label: @tr("Large"), scale: 1.15 }, { label: @tr("Larger"), scale: 1.3 }]: Button {
-                                text: s.label;
-                                primary: Math.abs(Theme.text-scale - s.scale) < 0.01;
-                                clicked => { root.text-scale-chosen(s.scale); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Text {
-                                width: 120px;
-                                text: @tr("Files");
-                                vertical-alignment: center;
-                                color: Theme.text-muted;
-                            }
-                            Button {
-                                text: @tr("List");
-                                primary: root.view-mode == 0;
-                                clicked => { root.set-view(0); }
-                            }
-                            Button {
-                                text: @tr("Icons");
-                                primary: root.view-mode == 1;
-                                clicked => { root.set-view(1); }
-                            }
-                            Button {
-                                text: @tr("Large icons");
-                                primary: root.view-mode == 2;
-                                clicked => { root.set-view(2); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Text {
-                                width: 120px;
-                                text: @tr("File icons");
-                                vertical-alignment: center;
-                                color: Theme.text-muted;
-                            }
-                            Button {
-                                text: @tr("Colourful");
-                                primary: Theme.colour-icons;
-                                clicked => { root.icon-style-chosen(true); }
-                            }
-                            Button {
-                                text: @tr("Line drawings");
-                                primary: !Theme.colour-icons;
-                                clicked => { root.icon-style-chosen(false); }
-                            }
-                        }
-                    }
-                }
-            }
-            Tab {
-                title: @tr("Game");
-                ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: Theme.space-m;
-                        padding: Theme.space-m;
-                        padding-left: 0;
-                        HorizontalLayout {
-                            spacing: Theme.space-s;
-                            Image {
-                                source: @image-url("logo.svg");
-                                width: 32px;
-                                height: 32px;
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: root.settings-game;
-                                    font-weight: 600;
-                                    color: Theme.text;
-                                }
-                                Text {
-                                    text: root.settings-game-dir;
-                                    font-size: Theme.font-small;
-                                    wrap: char-wrap;
-                                    color: Theme.text-muted;
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: Theme.space-s;
-                            Button {
-                                text: @tr("Switch game…");
-                                enabled: root.games.length > 1;
-                                clicked => {
-                                    root.settings-visible = false;
-                                    root.open-game-chooser(true);
-                                }
-                            }
-                            Button {
-                                text: @tr("Add or change a game…");
-                                clicked => {
-                                    root.settings-visible = false;
-                                    root.open-setup();
-                                }
-                            }
-                        }
-                        CheckBox {
-                            text: @tr("Ask which game to open at start");
-                            enabled: root.games.length > 1;
-                            checked: root.ask-game;
-                            toggled => { root.ask-game-changed(self.checked); }
-                        }
-                    }
-                }
-            }
-            Tab {
-                title: @tr("Behaviour");
-                ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: Theme.space-m;
-                        padding: Theme.space-m;
-                        padding-left: 0;
-                        CheckBox {
-                            text: @tr("Show the change history in its own window");
-                            checked: root.history-in-window;
-                            toggled => {
-                                root.history-in-window = self.checked;
-                                root.history-window-changed(self.checked);
-                            }
-                        }
-                        if root.x11-offered: CheckBox {
-                            text: @tr("Open the window on X11 instead of Wayland, so files can be dropped from other applications (after a restart)");
-                            checked: root.x11-for-drops;
-                            toggled => {
-                                root.x11-for-drops = self.checked;
-                                root.x11-for-drops-changed(self.checked);
-                            }
-                        }
-                        CheckBox {
-                            text: @tr("Keep a copy of a game archive before changing it in place (can need as much space as the archive)");
-                            checked: root.keep-originals;
-                            toggled => {
-                                root.keep-originals = self.checked;
-                                root.keep-originals-changed(self.checked);
-                            }
-                        }
-                        CheckBox {
-                            text: @tr("Show the game as it sees itself with mods (mods overlay)");
-                            enabled: root.mods-available;
-                            checked: root.mods-overlay;
-                            toggled => {
-                                root.mods-overlay = self.checked;
-                                root.overlay-toggled(self.checked);
-                            }
-                        }
-                        CheckBox {
-                            text: @tr("Look for a new version at start (asks GitHub at most once a day)");
-                            checked: root.update-check;
-                            toggled => {
-                                root.update-check = self.checked;
-                                root.update-check-changed(self.checked);
-                            }
-                        }
-                        CheckBox {
-                            text: @tr("Offer pre-releases (betas and release candidates) too");
-                            checked: root.update-prereleases;
-                            toggled => {
-                                root.update-prereleases = self.checked;
-                                root.update-prereleases-changed(self.checked);
-                            }
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: Theme.space-s;
-                            Button {
-                                text: @tr("Check for updates now");
-                                clicked => { root.update-check-now(); }
-                            }
-                            Text {
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                                color: Theme.text-muted;
-                                text: root.update-status != "" ? root.update-status : root.update-version;
-                            }
-                        }
-                        Text {
-                            text: @tr("GTA VI name list: a text file with one path per line that OpenRAGE tries as names of archive entries. A path only names an entry whose stored hash it has. OpenRAGE ships no such list.");
-                            wrap: word-wrap;
-                            color: Theme.text-muted;
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: Theme.space-s;
-                            Button {
-                                text: @tr("Choose name list…");
-                                enabled: !root.gta6-names-busy;
-                                clicked => { root.gta6-names-choose(); }
-                            }
-                            Button {
-                                text: @tr("Download list…");
-                                enabled: !root.gta6-names-busy;
-                                clicked => { root.gta6-names-download(); }
-                            }
-                            Button {
-                                text: @tr("Remove");
-                                enabled: root.gta6-names-set;
-                                clicked => { root.gta6-names-remove(); }
-                            }
-                        }
-                        Text {
-                            text: root.gta6-names-notice;
-                            wrap: word-wrap;
-                            color: Theme.text-muted;
-                        }
-                        Text {
-                            text: root.gta6-names-text;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-            }
-            Tab {
-                title: @tr("Plugins");
-                ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: Theme.space-m;
-                        padding: Theme.space-m;
-                        padding-left: 0;
-                        Text {
-                            text: @tr("Plugins add previews and actions for more file types. They run in a sandbox: they see only the files you open with them, plus the game's files if you allow it, and cannot change anything or go online. New plugins stay off until you turn them on.");
-                            wrap: word-wrap;
-                            color: Theme.text-muted;
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: Theme.space-s;
-                            Button {
-                                text: @tr("Install plugin…");
-                                primary: true;
-                                clicked => { root.pick-plugin-package(); }
-                            }
-                            Button {
-                                text: @tr("Open plugin folder");
-                                clicked => { root.open-plugin-folder(); }
-                            }
-                            Button {
-                                text: @tr("Reload plugins");
-                                clicked => { root.reload-plugins(); }
-                            }
-                        }
-                        if root.plugins.length == 0: Text {
-                            text: @tr("No plugins installed. Put a plugin's folder into the plugin folder, then reload.");
-                            wrap: word-wrap;
-                            color: Theme.text-muted;
-                        }
-                        for p in root.plugins: HorizontalLayout {
-                            spacing: Theme.space-s;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 2px;
-                                Text {
-                                    text: p.title + "  ·  " + p.status;
-                                    font-weight: 600;
-                                    color: p.broken ? Theme.danger : Theme.text;
-                                }
-                                if p.description != "": Text {
-                                    text: p.description;
-                                    font-size: Theme.font-small;
-                                    wrap: word-wrap;
-                                    color: Theme.text-muted;
-                                }
-                                Text {
-                                    text: p.permissions;
-                                    font-size: Theme.font-small;
-                                    wrap: word-wrap;
-                                    color: p.broken ? Theme.danger : Theme.text-muted;
-                                }
-                            }
-                            if !p.broken: CheckBox {
-                                text: @tr("On");
-                                checked: p.enabled;
-                                accessible-label: @tr("Enable {}", p.title);
-                                toggled => { root.plugin-toggled(p.id, self.checked); }
-                            }
-                            if p.removable: VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    text: @tr("Uninstall");
-                                    accessible-label: @tr("Uninstall {}", p.title);
-                                    clicked => { root.uninstall-plugin(p.id); }
-                                }
-                            }
-                        }
-                        Text {
-                            text: root.plugin-folder;
-                            font-size: Theme.font-small;
-                            wrap: char-wrap;
-                            color: Theme.text-muted;
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     // Installing a plugin package: what it is and may do, before anything is written.
     if root.plugin-pkg-visible: Dialog {
@@ -4624,10 +4782,12 @@ export component AppWindow inherits Window {
             clip: true;
             background: Theme.surface-raised;
             border-radius: Theme.radius;
-            Text {
+            CopyText {
                 x: 8px;
                 y: 8px;
                 width: parent.width - 16px;
+                height: parent.height - 16px;
+                single-line: false;
                 text: root.setup-log;
                 wrap: word-wrap;
                 font-family: root.mono-font;
@@ -5833,12 +5993,17 @@ export component EditorWindow inherits Window {
                     padding-left: Theme.space-l;
                     padding-right: Theme.space-l;
                     height: 28px;
-                    Text {
-                        text: root.status;
-                        vertical-alignment: center;
-                        font-size: Theme.font-small;
-                        overflow: elide;
-                        color: Theme.text-muted;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        clip: true;
+                        CopyText {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.status;
+                            vertical-alignment: center;
+                            font-size: Theme.font-small;
+                            color: Theme.text-muted;
+                        }
                     }
                 }
             }
@@ -6588,12 +6753,17 @@ export component XmlWindow inherits Window {
                 padding-left: Theme.space-l;
                 padding-right: Theme.space-l;
                 height: 28px;
-                Text {
-                    text: root.status;
-                    vertical-alignment: center;
-                    font-size: Theme.font-small;
-                    overflow: elide;
-                    color: Theme.text-muted;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    CopyText {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.status;
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: Theme.text-muted;
+                    }
                 }
             }
         }
@@ -6694,6 +6864,10 @@ export component SceneWindow inherits Window {
     in-out property <float> view-range: 1;
     in-out property <bool> view-water: true;
     in-out property <bool> view-sea;
+    // What of the map is loaded only when switched on: the interiors, and parts that are not always there.
+    in property <bool> view-has-more;
+    in-out property <[ViewExtra]> view-extras;
+    callback view-extra-toggled(int, bool);
     callback view-changed();
     callback toggle-fly();
     callback key-down(string, bool);
@@ -6979,6 +7153,24 @@ export component SceneWindow inherits Window {
                         checked <=> root.view-water;
                         toggled => { root.view-changed(); }
                     }
+                    if root.view-has-more: Text {
+                        text: @tr("Load as well");
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    for extra[i] in root.view-extras: VerticalLayout {
+                        spacing: Theme.space-m;
+                        if extra.head != "": Text {
+                            text: extra.head;
+                            font-size: Theme.font-small;
+                            color: Theme.text-muted;
+                        }
+                        CheckBox {
+                            text: extra.name;
+                            checked: extra.on;
+                            toggled => { root.view-extra-toggled(i, self.checked); }
+                        }
+                    }
                     Text {
                         text: @tr("Camera");
                         font-weight: 600;
@@ -7118,12 +7310,17 @@ export component SceneWindow inherits Window {
                 padding-left: Theme.space-l;
                 padding-right: Theme.space-l;
                 height: 28px;
-                Text {
-                    text: root.status;
-                    vertical-alignment: center;
-                    font-size: Theme.font-small;
-                    overflow: elide;
-                    color: Theme.text-muted;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    CopyText {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.status;
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: Theme.text-muted;
+                    }
                 }
             }
         }
@@ -7584,13 +7781,17 @@ export component HistoryWindow inherits Window {
                 padding: Theme.space-s;
                 padding-left: Theme.space-l;
                 spacing: Theme.space-s;
-                Text {
+                Rectangle {
                     horizontal-stretch: 1;
-                    text: root.status;
-                    vertical-alignment: center;
-                    font-size: Theme.font-small;
-                    overflow: elide;
-                    color: Theme.text-muted;
+                    clip: true;
+                    CopyText {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.status;
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: Theme.text-muted;
+                    }
                 }
                 if root.originals > 0: Button {
                     text: @tr("Restore game files ({})", root.originals);
@@ -7799,12 +8000,17 @@ export component AsiWindow inherits Window {
             HorizontalLayout {
                 padding-left: Theme.space-l;
                 padding-right: Theme.space-l;
-                Text {
-                    text: root.status;
-                    vertical-alignment: center;
-                    font-size: Theme.font-small;
-                    overflow: elide;
-                    color: Theme.text-muted;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    CopyText {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.status;
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: Theme.text-muted;
+                    }
                 }
             }
         }
@@ -8039,11 +8245,11 @@ export component ToolWindow inherits Window {
                     toggled => { root.changed(i, self.checked ? "true" : "false"); }
                 }
             }
-            if root.error != "": Text {
+            if root.error != "": CopyText {
+                single-line: false;
                 text: root.error;
                 wrap: word-wrap;
                 color: Theme.danger;
-                accessible-role: text;
                 accessible-label: @tr("Problem: {}", root.error);
             }
             if root.info != "": Text {
@@ -8094,6 +8300,2041 @@ export component ToolWindow inherits Window {
                     text: @tr("Copy result");
                     enabled: root.result != "" || root.rows.length > 0;
                     clicked => { root.copy-result(); }
+                }
+            }
+        }
+    }
+}
+
+// The heading of a group of settings or of legend rows: its title and a line to the edge.
+component SectionTitle inherits HorizontalLayout {
+    in property <string> title;
+    padding-top: Theme.space-s;
+    spacing: Theme.space-s;
+    Text {
+        text: root.title;
+        font-size: Theme.font-small;
+        font-weight: 600;
+        color: Theme.accent;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+    }
+}
+
+// The settings, in a window of their own. It shows the main window's settings and hands every change to it.
+export component SettingsWindow inherits Window {
+    title: @tr("Settings — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 560px;
+    min-height: 360px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    callback accent-chosen(int, color);
+    in-out property <string> accent-hex;
+    in property <bool> ask-game;
+    callback ask-game-changed(bool);
+    pure callback color-hex(color) -> string;
+    in property <[GameRow]> games;
+    in property <int> group-by;
+    callback group-by-chosen(int);
+    in property <bool> gta6-names-busy;
+    callback gta6-names-choose();
+    callback gta6-names-download();
+    in property <string> gta6-names-notice;
+    callback gta6-names-remove();
+    in property <bool> gta6-names-set;
+    in property <string> gta6-names-text;
+    in-out property <bool> history-in-window;
+    callback history-window-changed(bool);
+    callback icon-style-chosen(bool);
+    in-out property <bool> keep-originals;
+    callback keep-originals-changed(bool);
+    in-out property <bool> own-windows: true;
+    callback own-windows-changed(bool);
+    in property <bool> mods-available;
+    in-out property <bool> mods-overlay;
+    callback open-game-chooser(bool);
+    callback open-plugin-folder();
+    callback open-setup();
+    callback overlay-toggled(bool);
+    callback pick-plugin-package();
+    in property <string> plugin-folder;
+    callback plugin-toggled(string, bool);
+    in property <[PluginRow]> plugins;
+    callback reload-plugins();
+    callback set-theme(int);
+    callback set-view(int);
+    in property <string> settings-game;
+    in property <string> settings-game-dir;
+    in-out property <int> settings-tab;
+    callback text-scale-chosen(float);
+    callback uninstall-plugin(string);
+    in-out property <bool> update-check;
+    callback update-check-changed(bool);
+    callback update-check-now();
+    // How much is logged (index into log-levels), and the log file itself.
+    in property <[string]> log-levels;
+    in-out property <int> log-level-index;
+    callback log-level-changed(int);
+    callback open-log();
+    in-out property <bool> update-prereleases;
+    callback update-prereleases-changed(bool);
+    in property <string> update-status;
+    in property <string> update-version;
+    in-out property <int> view-mode;
+    in-out property <bool> x11-for-drops;
+    callback x11-for-drops-changed(bool);
+    in property <bool> x11-offered;
+    pure callback parse-hex(string) -> color;
+    // Closes this window (before the main window shows a dialog of its own).
+    callback close-window();
+    property <color> chosen: root.parse-hex(root.accent-hex);
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    VerticalLayout {
+        padding: Theme.space-m;
+        TabWidget {
+            vertical-stretch: 1;
+            current-index <=> root.settings-tab;
+            Tab {
+                title: @tr("Appearance");
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-m;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        SectionTitle { title: @tr("Colours"); }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("Theme");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            Button {
+                                text: @tr("System");
+                                primary: root.theme-mode == 0;
+                                clicked => { root.set-theme(0); }
+                            }
+                            Button {
+                                text: @tr("Light");
+                                primary: root.theme-mode == 1;
+                                clicked => { root.set-theme(1); }
+                            }
+                            Button {
+                                text: @tr("Dark");
+                                primary: root.theme-mode == 2;
+                                clicked => { root.set-theme(2); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("Accent color");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            Button {
+                                text: @tr("OpenRAGE orange");
+                                primary: Theme.accent-mode == 1;
+                                clicked => { root.accent-chosen(1, Theme.accent-custom); }
+                            }
+                            Button {
+                                text: @tr("System default");
+                                primary: Theme.accent-mode == 0;
+                                clicked => { root.accent-chosen(0, Theme.accent-custom); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            padding-left: 120px + Theme.space-s;
+                            for c in [#c2410c, #2563eb, #0891b2, #16a34a, #9333ea, #db2777, #ca8a04]: Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: c;
+                                border-width: Theme.accent-mode == 2 && Theme.accent-custom == c ? 3px : 0px;
+                                border-color: Theme.text;
+                                accessible-role: button;
+                                accessible-label: root.color-hex(c);
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.accent-hex = root.color-hex(c);
+                                        root.accent-chosen(2, c);
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            padding-left: 120px + Theme.space-s;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: Theme.radius;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                background: chosen;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.accent-hex;
+                                accessible-label: @tr("Own color as #rrggbb");
+                                placeholder-text: @tr("Own color, e.g. #c2410c");
+                                accepted => {
+                                    if (chosen.alpha > 0) {
+                                        root.accent-chosen(2, chosen);
+                                    }
+                                }
+                            }
+                            Button {
+                                text: @tr("Use");
+                                enabled: chosen.alpha > 0;
+                                clicked => { root.accent-chosen(2, chosen); }
+                            }
+                        }
+                        SectionTitle { title: @tr("Text"); }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("Text size");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            for s[i] in [{ label: @tr("Small"), scale: 0.9 }, { label: @tr("Normal"), scale: 1.0 }, { label: @tr("Large"), scale: 1.15 }, { label: @tr("Larger"), scale: 1.3 }]: Button {
+                                text: s.label;
+                                primary: Math.abs(Theme.text-scale - s.scale) < 0.01;
+                                clicked => { root.text-scale-chosen(s.scale); }
+                            }
+                        }
+                        SectionTitle { title: @tr("File list"); }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("Files");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            Button {
+                                text: @tr("List");
+                                primary: root.view-mode == 0;
+                                clicked => { root.set-view(0); }
+                            }
+                            Button {
+                                text: @tr("Icons");
+                                primary: root.view-mode == 1;
+                                clicked => { root.set-view(1); }
+                            }
+                            Button {
+                                text: @tr("Large icons");
+                                primary: root.view-mode == 2;
+                                clicked => { root.set-view(2); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("Group by");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            Button {
+                                text: @tr("File type");
+                                primary: root.group-by == 1;
+                                clicked => { root.group-by-chosen(1); }
+                            }
+                            Button {
+                                text: @tr("Category");
+                                primary: root.group-by == 2;
+                                clicked => { root.group-by-chosen(2); }
+                            }
+                            Button {
+                                text: @tr("Nothing");
+                                primary: root.group-by == 0;
+                                clicked => { root.group-by-chosen(0); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Text {
+                                width: 120px;
+                                text: @tr("File icons");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            Button {
+                                text: @tr("Colourful");
+                                primary: Theme.colour-icons;
+                                clicked => { root.icon-style-chosen(true); }
+                            }
+                            Button {
+                                text: @tr("Line drawings");
+                                primary: !Theme.colour-icons;
+                                clicked => { root.icon-style-chosen(false); }
+                            }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: @tr("Game");
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-m;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        SectionTitle { title: @tr("Open game"); }
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Image {
+                                source: @image-url("logo.svg");
+                                width: 32px;
+                                height: 32px;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: root.settings-game;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: root.settings-game-dir;
+                                    font-size: Theme.font-small;
+                                    wrap: char-wrap;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            Button {
+                                text: @tr("Switch game…");
+                                enabled: root.games.length > 1;
+                                clicked => {
+                                    root.close-window();
+                                    root.open-game-chooser(true);
+                                }
+                            }
+                            Button {
+                                text: @tr("Add or change a game…");
+                                clicked => {
+                                    root.close-window();
+                                    root.open-setup();
+                                }
+                            }
+                        }
+                        SectionTitle { title: @tr("At start"); }
+                        CheckBox {
+                            text: @tr("Ask which game to open at start");
+                            enabled: root.games.length > 1;
+                            checked: root.ask-game;
+                            toggled => { root.ask-game-changed(self.checked); }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: @tr("Behaviour");
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-m;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        SectionTitle { title: @tr("Windows"); }
+                        CheckBox {
+                            text: @tr("Show the change history in its own window");
+                            checked: root.history-in-window;
+                            toggled => {
+                                root.history-in-window = self.checked;
+                                root.history-window-changed(self.checked);
+                            }
+                        }
+                        CheckBox {
+                            text: @tr("Open texture dictionaries and audio containers in a window of their own (otherwise what they hold is listed in the file list)");
+                            checked: root.own-windows;
+                            toggled => {
+                                root.own-windows = self.checked;
+                                root.own-windows-changed(self.checked);
+                            }
+                        }
+                        if root.x11-offered: CheckBox {
+                            text: @tr("Open the window on X11 instead of Wayland, so files can be dropped from other applications (after a restart)");
+                            checked: root.x11-for-drops;
+                            toggled => {
+                                root.x11-for-drops = self.checked;
+                                root.x11-for-drops-changed(self.checked);
+                            }
+                        }
+                        SectionTitle { title: @tr("Mods"); }
+                        CheckBox {
+                            text: @tr("Keep a copy of a game archive before changing it in place (can need as much space as the archive)");
+                            checked: root.keep-originals;
+                            toggled => {
+                                root.keep-originals = self.checked;
+                                root.keep-originals-changed(self.checked);
+                            }
+                        }
+                        CheckBox {
+                            text: @tr("Show the game as it sees itself with mods (mods overlay)");
+                            enabled: root.mods-available;
+                            checked: root.mods-overlay;
+                            toggled => {
+                                root.mods-overlay = self.checked;
+                                root.overlay-toggled(self.checked);
+                            }
+                        }
+                        SectionTitle { title: @tr("Updates"); }
+                        CheckBox {
+                            text: @tr("Look for a new version at start (asks GitHub at most once a day)");
+                            checked: root.update-check;
+                            toggled => {
+                                root.update-check = self.checked;
+                                root.update-check-changed(self.checked);
+                            }
+                        }
+                        CheckBox {
+                            text: @tr("Offer pre-releases (betas and release candidates) too");
+                            checked: root.update-prereleases;
+                            toggled => {
+                                root.update-prereleases = self.checked;
+                                root.update-prereleases-changed(self.checked);
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            Button {
+                                text: @tr("Check for updates now");
+                                clicked => { root.update-check-now(); }
+                            }
+                            Text {
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                color: Theme.text-muted;
+                                text: root.update-status != "" ? root.update-status : root.update-version;
+                            }
+                        }
+                        SectionTitle { title: @tr("Log"); }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            Text {
+                                vertical-alignment: center;
+                                color: Theme.text;
+                                text: @tr("Log:");
+                            }
+                            ComboBox {
+                                model: root.log-levels;
+                                current-index: root.log-level-index;
+                                selected => {
+                                    root.log-level-index = self.current-index;
+                                    root.log-level-changed(self.current-index);
+                                }
+                            }
+                            Button {
+                                text: @tr("Open log");
+                                clicked => { root.open-log(); }
+                            }
+                        }
+                        SectionTitle { title: @tr("GTA VI names"); }
+                        Text {
+                            text: @tr("GTA VI name list: a text file with one path per line that OpenRAGE tries as names of archive entries. A path only names an entry whose stored hash it has. OpenRAGE ships no such list.");
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            Button {
+                                text: @tr("Choose name list…");
+                                enabled: !root.gta6-names-busy;
+                                clicked => { root.gta6-names-choose(); }
+                            }
+                            Button {
+                                text: @tr("Download list…");
+                                enabled: !root.gta6-names-busy;
+                                clicked => { root.gta6-names-download(); }
+                            }
+                            Button {
+                                text: @tr("Remove");
+                                enabled: root.gta6-names-set;
+                                clicked => { root.gta6-names-remove(); }
+                            }
+                        }
+                        Text {
+                            text: root.gta6-names-notice;
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        Text {
+                            text: root.gta6-names-text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: @tr("Plugins");
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-m;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        Text {
+                            text: @tr("Plugins add previews and actions for more file types. They run in a sandbox: they see only the files you open with them, plus the game's files if you allow it, and cannot change anything or go online. New plugins stay off until you turn them on.");
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            Button {
+                                text: @tr("Install plugin…");
+                                primary: true;
+                                clicked => { root.pick-plugin-package(); }
+                            }
+                            Button {
+                                text: @tr("Open plugin folder");
+                                clicked => { root.open-plugin-folder(); }
+                            }
+                            Button {
+                                text: @tr("Reload plugins");
+                                clicked => { root.reload-plugins(); }
+                            }
+                        }
+                        SectionTitle { title: @tr("Installed plugins"); }
+                        if root.plugins.length == 0: Text {
+                            text: @tr("No plugins installed. Put a plugin's folder into the plugin folder, then reload.");
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        for p in root.plugins: HorizontalLayout {
+                            spacing: Theme.space-s;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: p.title + "  ·  " + p.status;
+                                    font-weight: 600;
+                                    color: p.broken ? Theme.danger : Theme.text;
+                                }
+                                if p.description != "": Text {
+                                    text: p.description;
+                                    font-size: Theme.font-small;
+                                    wrap: word-wrap;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: p.permissions;
+                                    font-size: Theme.font-small;
+                                    wrap: word-wrap;
+                                    color: p.broken ? Theme.danger : Theme.text-muted;
+                                }
+                            }
+                            if !p.broken: CheckBox {
+                                text: @tr("On");
+                                checked: p.enabled;
+                                accessible-label: @tr("Enable {}", p.title);
+                                toggled => { root.plugin-toggled(p.id, self.checked); }
+                            }
+                            if p.removable: VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: @tr("Uninstall");
+                                    accessible-label: @tr("Uninstall {}", p.title);
+                                    clicked => { root.uninstall-plugin(p.id); }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.plugin-folder;
+                            font-size: Theme.font-small;
+                            wrap: char-wrap;
+                            color: Theme.text-muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The favourites of the open game, in a window of their own: open, rename, group, move and remove them.
+export component FavouritesWindow inherits Window {
+    title: @tr("Favourites — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 780px;
+    preferred-height: 520px;
+    min-width: 520px;
+    min-height: 280px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in property <[FavouriteRow]> favourites;
+    // The favourites as a tree of their folders.
+    in property <[FavouriteNode]> nodes;
+    // The favourite picked (-1: none), whether it is the first or the last of its folder, and what its fields say.
+    in-out property <int> favourite-picked: -1;
+    in-out property <bool> picked-first: true;
+    in-out property <bool> picked-last: true;
+    // The folder picked instead ("" none), how many favourites are in it, and whether its removal is asked about.
+    in-out property <string> folder-picked;
+    in-out property <int> folder-count;
+    in-out property <bool> confirm-remove;
+    property <bool> picked: root.favourite-picked >= 0 || root.folder-picked != "";
+    in-out property <string> favourite-name;
+    in-out property <string> favourite-group;
+    callback favourite-open(int);
+    callback favourite-remove(int);
+    // Moves a favourite one place up (-1) or down (1) among those of its folder.
+    callback favourite-move(int, int);
+    // A favourite's new name and group.
+    callback favourite-edited(int, string, string);
+    // A folder's new name and the folder it goes in.
+    callback folder-edited(string, string, string);
+    // Removes a folder: with its favourites, or (`true`) moving them to the folder above.
+    callback folder-remove(string, bool);
+    // Folds a folder away or shows what is in it again.
+    callback folder-toggled(string);
+    callback close-window();
+
+    function apply() {
+        if root.folder-picked != "" {
+            root.folder-edited(root.folder-picked, root.favourite-name, root.favourite-group);
+        } else {
+            root.favourite-edited(root.favourite-picked, root.favourite-name, root.favourite-group);
+        }
+    }
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    VerticalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-m;
+        Text {
+            text: @tr("The places saved for this game, in their folders. Double-click opens one; pick a favourite or a folder to rename it, move it to another folder or remove it.");
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for n in root.nodes: Rectangle {
+                    height: Theme.row-height;
+                    border-radius: Theme.radius-s;
+                    property <bool> is-picked: n.index >= 0 ? n.index == root.favourite-picked : n.group == root.folder-picked;
+                    background: self.is-picked ? Theme.accent-subtle : fav-area.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: n.index < 0 ? @tr("Folder {}, {} favourites", n.group, n.count) : n.title + ", " + n.path;
+                    accessible-item-selected: self.is-picked;
+                    accessible-expandable: n.index < 0;
+                    accessible-expanded: n.index < 0 && !n.folded;
+                    accessible-action-expand => { root.folder-toggled(n.group); }
+                    fav-area := TouchArea {
+                        clicked => {
+                            root.confirm-remove = false;
+                            root.favourite-picked = n.index;
+                            root.folder-picked = n.index < 0 ? n.group : "";
+                            root.folder-count = n.count;
+                            root.picked-first = n.first;
+                            root.picked-last = n.last;
+                            root.favourite-name = n.title;
+                            root.favourite-group = n.index < 0 ? n.parent : n.group;
+                        }
+                        double-clicked => {
+                            if n.index >= 0 {
+                                root.close-window();
+                                root.favourite-open(n.index);
+                            } else {
+                                root.folder-toggled(n.group);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.space-xs + n.depth * 18px;
+                        padding-right: Theme.space-s;
+                        spacing: Theme.space-s;
+                        Rectangle {
+                            width: 16px;
+                            if n.index < 0: Arrow {
+                                direction: n.folded ? 0 : 1;
+                                colour: Theme.text-muted;
+                            }
+                            if n.index < 0: TouchArea {
+                                clicked => { root.folder-toggled(n.group); }
+                            }
+                        }
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            source: n.index < 0 ? @image-url("icons/menu/folder.svg") : @image-url("icons/menu/star.svg");
+                            colorize: Theme.text-muted;
+                        }
+                        Text {
+                            width: max(120px, 230px - n.depth * 18px);
+                            text: n.title;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            font-weight: n.index < 0 ? 600 : 400;
+                            color: Theme.text;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: n.index < 0 ? (n.count == 1 ? @tr("1 favourite") : @tr("{} favourites", n.count)) : n.path;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            color: Theme.text-muted;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            Text {
+                text: @tr("Name");
+                vertical-alignment: center;
+                color: Theme.text-muted;
+            }
+            LineEdit {
+                horizontal-stretch: 2;
+                enabled: root.picked;
+                text <=> root.favourite-name;
+                accessible-label: root.folder-picked != "" ? @tr("Name of the folder") : @tr("Name of the favourite");
+                accepted => { root.apply(); }
+            }
+            Text {
+                text: root.folder-picked != "" ? @tr("Inside") : @tr("Folder");
+                vertical-alignment: center;
+                color: Theme.text-muted;
+            }
+            LineEdit {
+                horizontal-stretch: 1;
+                enabled: root.picked;
+                text <=> root.favourite-group;
+                placeholder-text: @tr("Favourites");
+                accessible-label: @tr("The folder it is in, “/” between nested folders");
+                accepted => { root.apply(); }
+            }
+            Button {
+                text: @tr("Apply");
+                enabled: root.picked;
+                clicked => { root.apply(); }
+            }
+        }
+        if root.confirm-remove: HorizontalLayout {
+            spacing: Theme.space-s;
+            Text {
+                horizontal-stretch: 1;
+                text: root.folder-count == 1 ? @tr("Remove the folder “{}” and the favourite in it?", root.folder-picked)
+                    : @tr("Remove the folder “{}” and the {} favourites in it?", root.folder-picked, root.folder-count);
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: Theme.text;
+            }
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.confirm-remove = false; }
+            }
+            Button {
+                text: @tr("Keep the favourites");
+                clicked => {
+                    root.folder-remove(root.folder-picked, true);
+                    root.confirm-remove = false;
+                    root.folder-picked = "";
+                }
+            }
+            Button {
+                text: @tr("Remove all");
+                primary: true;
+                clicked => {
+                    root.folder-remove(root.folder-picked, false);
+                    root.confirm-remove = false;
+                    root.folder-picked = "";
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            Button {
+                text: @tr("Open");
+                primary: true;
+                enabled: root.favourite-picked >= 0;
+                clicked => {
+                    root.close-window();
+                    root.favourite-open(root.favourite-picked);
+                }
+            }
+            Button {
+                text: @tr("Move up");
+                enabled: root.favourite-picked >= 0 && !root.picked-first;
+                clicked => { root.favourite-move(root.favourite-picked, -1); }
+            }
+            Button {
+                text: @tr("Move down");
+                enabled: root.favourite-picked >= 0 && !root.picked-last;
+                clicked => { root.favourite-move(root.favourite-picked, 1); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.folder-picked != "" ? @tr("Remove folder…") : @tr("Remove");
+                enabled: root.picked && !root.confirm-remove;
+                clicked => {
+                    if root.folder-picked != "" {
+                        root.confirm-remove = true;
+                    } else {
+                        root.favourite-remove(root.favourite-picked);
+                        root.favourite-picked = -1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A hit of the search window.
+export struct SearchHit {
+    name: string,
+    icon: string,
+    tint: color,
+    // Size, type and why it was found.
+    detail: string,
+    // The folder or archive it is in.
+    location: string,
+}
+
+// The search, in a window of its own: names, hashes and text in every archive of the game.
+export component SearchWindow inherits Window {
+    title: @tr("Search — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 720px;
+    preferred-height: 560px;
+    min-width: 440px;
+    min-height: 300px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in-out property <string> query;
+    in property <[SearchHit]> hits;
+    in property <bool> busy;
+    // What was looked for and how much was found; an error in `failed`.
+    in property <string> summary;
+    in property <bool> failed;
+    // The query of the hits on show ("" before the first search).
+    in property <string> shown;
+    in-out property <int> selected: -1;
+
+    // Advanced search: the filters, folded away until wanted. Lists are split at commas or spaces, a
+    // leading "-" leaves out what matches.
+    in-out property <bool> show-filters;
+    in-out property <string> filter-ext;
+    in-out property <string> filter-in;
+    // 0 any, 1 file, 2 resource, 3 archive, 4 folder.
+    in-out property <int> filter-kind;
+    // 0 names, hashes and text, 1 names, 2 hashes, 3 text.
+    in-out property <int> filter-match;
+    in-out property <string> filter-min-size;
+    in-out property <string> filter-max-size;
+    out property <int> filter-count: (root.filter-ext != "" ? 1 : 0) + (root.filter-in != "" ? 1 : 0)
+        + (root.filter-kind != 0 ? 1 : 0) + (root.filter-match != 0 ? 1 : 0)
+        + (root.filter-min-size != "" || root.filter-max-size != "" ? 1 : 0);
+
+    callback search(string);
+    callback open-hit(int);
+    callback show-in-main();
+    callback close-window();
+
+    public function focus-field() {
+        field.focus();
+        field.select-all();
+    }
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    function pick(row: int) {
+        if (row >= 0 && row < root.hits.length) {
+            root.selected = row;
+            list.content-y = min(0px, max(list.content-y, -row * 44px), min(list.content-y, list.visible-height - (row + 1) * 44px));
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-window();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.pick(root.selected + 1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.pick(max(0, root.selected - 1));
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Rectangle {
+                background: Theme.surface;
+                VerticalLayout {
+                    padding: Theme.space-m;
+                    spacing: Theme.space-s;
+                    HorizontalLayout {
+                        spacing: Theme.space-s;
+                        field := LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.query;
+                            placeholder-text: @tr("Search names, hashes, text…");
+                            accessible-label: @tr("Search");
+                            accepted(text) => { root.search(text); }
+                            init => { self.focus(); }
+                        }
+                        Button {
+                            text: root.busy ? @tr("Searching…") : @tr("Search");
+                            icon: @image-url("icons/search.svg");
+                            colorize-icon: true;
+                            primary: true;
+                            enabled: !root.busy && (root.query != "" || root.filter-count > 0);
+                            clicked => { root.search(root.query); }
+                        }
+                        Button {
+                            text: root.filter-count > 0 ? @tr("Filters ({})", root.filter-count) : @tr("Filters");
+                            icon: root.show-filters ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                            colorize-icon: true;
+                            checkable: true;
+                            checked <=> root.show-filters;
+                            accessible-label: @tr("Advanced search filters");
+                        }
+                    }
+                    if root.show-filters: GridLayout {
+                        spacing: Theme.space-s;
+                        Row {
+                            Text {
+                                text: @tr("Extensions");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            LineEdit {
+                                text <=> root.filter-ext;
+                                placeholder-text: @tr("ydr, ytd, -xml");
+                                accessible-label: @tr("File extensions");
+                                accepted => { root.search(root.query); }
+                            }
+                            Text {
+                                text: @tr("In");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            LineEdit {
+                                text <=> root.filter-in;
+                                placeholder-text: @tr("x64e.rpf, levels/gta5, -mods");
+                                accessible-label: @tr("In archive or folder");
+                                accepted => { root.search(root.query); }
+                            }
+                        }
+                        Row {
+                            Text {
+                                text: @tr("Kind");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            ComboBox {
+                                model: [@tr("Any"), @tr("File"), @tr("Resource"), @tr("Archive"), @tr("Folder")];
+                                current-index <=> root.filter-kind;
+                            }
+                            Text {
+                                text: @tr("Match");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            ComboBox {
+                                model: [@tr("Names, hashes and text"), @tr("Names only"), @tr("Name hashes only"), @tr("Text only")];
+                                current-index <=> root.filter-match;
+                            }
+                        }
+                        Row {
+                            Text {
+                                text: @tr("Size");
+                                vertical-alignment: center;
+                                color: Theme.text-muted;
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.space-s;
+                                LineEdit {
+                                    text <=> root.filter-min-size;
+                                    placeholder-text: @tr("from, e.g. 10kb");
+                                    accessible-label: @tr("Smallest size");
+                                    accepted => { root.search(root.query); }
+                                }
+                                LineEdit {
+                                    text <=> root.filter-max-size;
+                                    placeholder-text: @tr("to, e.g. 2mb");
+                                    accessible-label: @tr("Largest size");
+                                    accepted => { root.search(root.query); }
+                                }
+                            }
+                            Rectangle {}
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: @tr("Clear filters");
+                                    enabled: root.filter-count > 0;
+                                    clicked => {
+                                        root.filter-ext = "";
+                                        root.filter-in = "";
+                                        root.filter-kind = 0;
+                                        root.filter-match = 0;
+                                        root.filter-min-size = "";
+                                        root.filter-max-size = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.summary != "" ? root.summary : @tr("Looks in every archive of the game: file names, hashes such as 0xB779A091, and text. Filters, or operators such as ext:ydr in:x64e.rpf kind:resource only:name size:>1mb, narrow it down.");
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                        color: root.failed ? Theme.danger : Theme.text-muted;
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                list := ListView {
+                    for h[i] in root.hits: Rectangle {
+                        height: 44px;
+                        background: i == root.selected ? Theme.selection : area.has-hover ? Theme.hover : transparent;
+                        area := TouchArea {
+                            clicked => { root.selected = i; }
+                            double-clicked => {
+                                root.selected = i;
+                                root.open-hit(i);
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.space-m;
+                            padding-right: Theme.space-m;
+                            spacing: Theme.space-s;
+                            VerticalLayout {
+                                alignment: center;
+                                FormatIcon {
+                                    name: h.icon;
+                                    tint: i == root.selected ? Theme.selection-text : h.tint;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: Theme.space-s;
+                                    Text {
+                                        text: h.name;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        color: i == root.selected ? Theme.selection-text : Theme.text;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: h.detail;
+                                        font-size: Theme.font-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        color: i == root.selected ? Theme.selection-text : Theme.text-muted;
+                                    }
+                                }
+                                Text {
+                                    text: h.location;
+                                    font-size: Theme.font-small;
+                                    overflow: elide;
+                                    color: i == root.selected ? Theme.selection-text : Theme.text-faint;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.hits.length == 0 && !root.busy: VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.space-xs;
+                    padding: Theme.space-xl;
+                    Text {
+                        horizontal-alignment: center;
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                        text: root.shown == "" ? @tr("Search the whole game") : @tr("Nothing found for “{}”", root.shown);
+                    }
+                    Text {
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        color: Theme.text-faint;
+                        text: root.shown == "" ? @tr("Type a name, a part of one, a hash or some text and press Enter.") : @tr("Try another term, a hash such as 0xB779A091, or fewer filters.");
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            Rectangle {
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding: Theme.space-s;
+                    padding-left: Theme.space-m;
+                    spacing: Theme.space-s;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                        color: Theme.text-muted;
+                        text: root.shown == "" ? "" : root.selected >= 0 ? @tr("{} results · {}", root.hits.length, root.hits[root.selected].location) : @tr("{} results", root.hits.length);
+                    }
+                    Button {
+                        text: @tr("Show in folder");
+                        enabled: root.selected >= 0 && root.selected < root.hits.length;
+                        clicked => { root.open-hit(root.selected); }
+                    }
+                    Button {
+                        text: @tr("List in main window");
+                        enabled: root.shown != "" && root.hits.length > 0;
+                        clicked => { root.show-in-main(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A page of the legend: headings, and entries with their mark or icon, their word and what it means.
+component LegendList inherits Rectangle {
+    in property <[LegendRow]> rows;
+    in property <string> nothing: @tr("Nothing here matches the filter.");
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding: Theme.space-m;
+            spacing: Theme.space-xs;
+            if root.rows.length == 0: Text {
+                text: root.nothing;
+                color: Theme.text-faint;
+            }
+            for row in root.rows: Rectangle {
+                VerticalLayout {
+                    if row.level == 1: Text {
+                        text: row.word;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
+                    // A group: its icon, its name and a line, with what it stands for below.
+                    if row.level == 2: VerticalLayout {
+                        padding-top: Theme.space-s;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            if row.icon != "": VerticalLayout {
+                                alignment: center;
+                                FormatIcon {
+                                    name: row.icon;
+                                    tint: row.tint;
+                                }
+                            }
+                            Text {
+                                text: row.word;
+                                font-weight: 600;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+                            }
+                        }
+                        if row.meaning != "": Text {
+                            text: row.meaning;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                    }
+                    if row.level == 0: HorizontalLayout {
+                        spacing: Theme.space-m;
+                        Rectangle {
+                            width: 28px;
+                            if row.mark > 0: Rectangle {
+                                x: 4px;
+                                y: 4px;
+                                width: 6px;
+                                height: 20px;
+                                border-radius: 2px;
+                                background: Theme.mark-color(row.mark);
+                            }
+                            if row.icon != "": FormatIcon {
+                                x: 4px;
+                                y: 2px;
+                                name: row.icon;
+                                tint: row.tint;
+                                container: row.container;
+                            }
+                        }
+                        VerticalLayout {
+                            width: 210px;
+                            alignment: start;
+                            Text {
+                                text: row.word;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                                color: Theme.text;
+                            }
+                            if row.detail != "": Text {
+                                text: row.detail;
+                                font-size: Theme.font-small;
+                                wrap: word-wrap;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.meaning;
+                            wrap: word-wrap;
+                            color: Theme.text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The legend, in a window of its own: what the file types and their icons, the folders, the marks and the
+// words of the Info column mean, a page each.
+export component LegendWindow inherits Window {
+    title: @tr("Legend — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 820px;
+    preferred-height: 640px;
+    min-width: 520px;
+    min-height: 320px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in-out property <int> tab;
+    in-out property <string> filter;
+    in property <[LegendRow]> types;
+    in property <[LegendRow]> folders;
+    in property <[LegendRow]> marks;
+    in property <[LegendRow]> info;
+    callback filter-edited(string);
+    callback close-window();
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-window();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: Theme.space-m;
+            spacing: Theme.space-s;
+            LineEdit {
+                placeholder-text: @tr("Filter the legend");
+                accessible-label: @tr("Filter the legend");
+                text <=> root.filter;
+                edited(t) => { root.filter-edited(t); }
+            }
+            TabWidget {
+                vertical-stretch: 1;
+                current-index <=> root.tab;
+                Tab {
+                    title: root.filter == "" ? @tr("File types") : @tr("File types ({})", root.types.length);
+                    LegendList { rows: root.types; }
+                }
+                Tab {
+                    title: root.filter == "" ? @tr("Folders") : @tr("Folders ({})", root.folders.length);
+                    LegendList { rows: root.folders; }
+                }
+                Tab {
+                    title: root.filter == "" ? @tr("Marks") : @tr("Marks ({})", root.marks.length);
+                    LegendList { rows: root.marks; }
+                }
+                Tab {
+                    title: root.filter == "" ? @tr("Info column") : @tr("Info column ({})", root.info.length);
+                    LegendList { rows: root.info; }
+                }
+            }
+        }
+    }
+}
+
+// A texture of a dictionary in the texture window.
+export struct TextureRow {
+    // The texture's place in the dictionary.
+    index: int,
+    name: string,
+    // "64 × 64, DXT1, 7 mip maps".
+    info: string,
+    // A small picture for the grid view.
+    thumb: image,
+    has-thumb: bool,
+}
+
+// A texture dictionary in a window of its own: its textures listed on the left, the picked one large on the right.
+export component TextureWindow inherits Window {
+    title: root.heading + @tr(" — Textures — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 1040px;
+    preferred-height: 640px;
+    min-width: 560px;
+    min-height: 320px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in property <string> heading;
+    // The textures the search lets through, and how many the dictionary has.
+    in property <[TextureRow]> rows;
+    in property <int> total;
+    in-out property <string> query;
+    // The picked row (-1: none).
+    in-out property <int> picked: -1;
+    in property <string> name;
+    in property <string> details;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <int> picture-width;
+    in property <int> picture-height;
+    // Why the picked texture shows no picture.
+    in property <string> picture-note;
+    in property <image> checker;
+    in-out property <bool> original-size;
+    in-out property <bool> alpha-background;
+    in-out property <bool> grid;
+    // 0 DDS, 1 PNG.
+    in-out property <int> export-format;
+    in property <bool> loading;
+    in property <string> error;
+    in property <string> status;
+    callback query-edited(string);
+    callback pick(int);
+    callback export-all();
+    callback export-selected();
+    callback show-in-list();
+    callback close-window();
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    function step(delta: int) {
+        if root.rows.length > 0 {
+            root.pick(max(0, min(root.rows.length - 1, root.picked + delta)));
+        }
+    }
+
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.UpArrow || e.text == Key.LeftArrow {
+                root.step(-1);
+            } else if e.text == Key.DownArrow || e.text == Key.RightArrow {
+                root.step(1);
+            } else if e.text == Key.Escape {
+                root.close-window();
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+        VerticalLayout {
+            Rectangle {
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding: Theme.space-s;
+                    padding-left: Theme.space-m;
+                    spacing: Theme.space-m;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: root.loading ? @tr("Reading {}…", root.heading) : root.total == 1 ? @tr("1 texture") : @tr("{} textures", root.total);
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                    CheckBox {
+                        text: @tr("Original size");
+                        checked <=> root.original-size;
+                    }
+                    CheckBox {
+                        text: @tr("Alpha background");
+                        checked <=> root.alpha-background;
+                    }
+                    Text {
+                        vertical-alignment: center;
+                        text: @tr("View:");
+                        color: Theme.text-muted;
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/view-list.svg");
+                        label: @tr("One texture, large");
+                        active: !root.grid;
+                        clicked => { root.grid = false; }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/view-grid.svg");
+                        label: @tr("All textures side by side");
+                        active: root.grid;
+                        clicked => { root.grid = true; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                padding: Theme.space-s;
+                spacing: Theme.space-s;
+                VerticalLayout {
+                    width: 270px;
+                    spacing: Theme.space-s;
+                    LineEdit {
+                        text <=> root.query;
+                        placeholder-text: @tr("Search textures");
+                        accessible-label: @tr("Search textures");
+                        edited(text) => { root.query-edited(text); }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius-s;
+                        clip: true;
+                        ListView {
+                            for r[i] in root.rows: Rectangle {
+                                height: Theme.row-height * 1.7;
+                                background: i == root.picked ? Theme.accent-subtle : row-area.has-hover ? Theme.hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: r.name + ", " + r.info;
+                                accessible-item-selected: i == root.picked;
+                                row-area := TouchArea {
+                                    clicked => { root.pick(i); }
+                                    double-clicked => {
+                                        root.pick(i);
+                                        root.grid = false;
+                                    }
+                                }
+                                VerticalLayout {
+                                    padding-left: Theme.space-s;
+                                    padding-right: Theme.space-s;
+                                    alignment: center;
+                                    Text {
+                                        text: r.name;
+                                        overflow: elide;
+                                        color: i == root.picked ? Theme.accent : Theme.text;
+                                    }
+                                    Text {
+                                        text: r.info;
+                                        overflow: elide;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+                        if root.rows.length == 0 && !root.loading: Text {
+                            x: Theme.space-s;
+                            width: parent.width - 2 * Theme.space-s;
+                            text: root.error != "" ? "" : root.query != "" ? @tr("No texture matches the search.") : @tr("No textures.");
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            color: Theme.text-muted;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-xs;
+                    if !root.grid: CopyText {
+                        text: root.name;
+                        font-size: Theme.font-heading;
+                        color: Theme.text;
+                    }
+                    if !root.grid: CopyText {
+                        text: root.details;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                    }
+                    stage := Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: Theme.radius-s;
+                        clip: true;
+                        background: @linear-gradient(180deg, Theme.dark ? #4a5563 : #8a97a8 0%, Theme.dark ? #1c2027 : #3b424c 100%);
+                        if root.alpha-background: Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.checker;
+                            horizontal-tiling: repeat;
+                            vertical-tiling: repeat;
+                            image-rendering: pixelated;
+                        }
+                        // The picked texture, fitted into the stage or at its own size.
+                        if !root.grid && root.has-picture: Flickable {
+                            property <length> natural-w: root.picture-width * 1px;
+                            property <length> natural-h: root.picture-height * 1px;
+                            property <float> fit: min(self.width / max(1px, self.natural-w), self.height / max(1px, self.natural-h));
+                            property <length> shown-w: root.original-size ? self.natural-w : self.natural-w * self.fit;
+                            property <length> shown-h: root.original-size ? self.natural-h : self.natural-h * self.fit;
+                            content-width: max(self.width, self.shown-w);
+                            content-height: max(self.height, self.shown-h);
+                            Image {
+                                x: (parent.content-width - self.width) / 2;
+                                y: (parent.content-height - self.height) / 2;
+                                width: parent.shown-w;
+                                height: parent.shown-h;
+                                source: root.picture;
+                                image-fit: fill;
+                                image-rendering: parent.shown-w > parent.natural-w ? pixelated : smooth;
+                                accessible-role: image;
+                                accessible-label: root.name;
+                            }
+                        }
+                        // Every texture the search lets through, side by side.
+                        if root.grid: Flickable {
+                            property <length> cell: 132px;
+                            property <int> columns: max(1, floor((self.width - 8px) / self.cell));
+                            content-height: ceil(root.rows.length / self.columns) * self.cell + 8px;
+                            for r[i] in root.rows: Rectangle {
+                                x: 4px + mod(i, parent.columns) * parent.cell;
+                                y: 4px + floor(i / parent.columns) * parent.cell;
+                                width: parent.cell - 4px;
+                                height: parent.cell - 4px;
+                                border-radius: Theme.radius-s;
+                                border-width: i == root.picked ? 2px : 0px;
+                                border-color: Theme.accent;
+                                background: tile-area.has-hover ? #ffffff20 : transparent;
+                                accessible-role: list-item;
+                                accessible-label: r.name + ", " + r.info;
+                                accessible-item-selected: i == root.picked;
+                                if r.has-thumb: Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: 6px;
+                                    width: parent.width - 16px;
+                                    height: parent.height - 30px;
+                                    source: r.thumb;
+                                    image-fit: contain;
+                                }
+                                Text {
+                                    x: 4px;
+                                    y: parent.height - 22px;
+                                    width: parent.width - 8px;
+                                    height: 18px;
+                                    text: r.name;
+                                    overflow: elide;
+                                    horizontal-alignment: center;
+                                    font-size: Theme.font-small;
+                                    color: white;
+                                }
+                                tile-area := TouchArea {
+                                    clicked => { root.pick(i); }
+                                    double-clicked => {
+                                        root.pick(i);
+                                        root.grid = false;
+                                    }
+                                }
+                            }
+                        }
+                        if root.loading: Spinner {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 40px;
+                            height: 40px;
+                            indeterminate: true;
+                        }
+                        if !root.loading && (root.error != "" || (!root.grid && !root.has-picture && root.picture-note != "")): Text {
+                            x: Theme.space-l;
+                            width: parent.width - 2 * Theme.space-l;
+                            text: root.error != "" ? root.error : root.picture-note;
+                            color: white;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding: Theme.space-s;
+                    padding-left: Theme.space-m;
+                    spacing: Theme.space-s;
+                    Button {
+                        text: @tr("Export all textures");
+                        enabled: root.total > 0;
+                        clicked => { root.export-all(); }
+                    }
+                    Button {
+                        text: @tr("Export selected");
+                        enabled: root.picked >= 0;
+                        clicked => { root.export-selected(); }
+                    }
+                    ComboBox {
+                        width: 110px;
+                        model: [@tr("as DDS"), @tr("as PNG")];
+                        current-index <=> root.export-format;
+                    }
+                    CopyText {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: root.status;
+                        color: Theme.text-muted;
+                    }
+                    Button {
+                        text: @tr("Show in the file list");
+                        enabled: root.error == "";
+                        clicked => { root.show-in-list(); }
+                    }
+                    Button {
+                        text: @tr("Close");
+                        clicked => { root.close-window(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A track of an audio container in the audio player.
+export struct TrackRow {
+    name: string,
+    // "48,000 Hz".
+    rate: string,
+    codec: string,
+    length: string,
+}
+
+// An audio container in a small player of its own: its tracks, and the controls to play them.
+export component SoundWindow inherits Window {
+    title: root.heading + @tr(" — Audio player — OpenRAGE");
+    icon: @image-url("logo.svg");
+    preferred-width: 640px;
+    preferred-height: 440px;
+    min-width: 420px;
+    min-height: 260px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+    forward-focus: keys;
+
+    in-out property <int> theme-mode;
+    in property <string> heading;
+    in property <string> mono-font;
+    in property <[TrackRow]> tracks;
+    // "19 tracks, 0:07".
+    in property <string> summary;
+    in-out property <int> picked: -1;
+    // The track that plays or is paused (-1: none).
+    in property <int> current: -1;
+    in property <bool> playing;
+    // The current track is stopped part-way and goes on from there.
+    in property <bool> paused;
+    in property <float> position;
+    in property <string> time;
+    in-out property <float> volume: 1;
+    in-out property <bool> autoplay: true;
+    in-out property <bool> play-next;
+    in-out property <bool> show-hash;
+    in property <bool> loading;
+    in property <string> error;
+    in property <string> status;
+    callback pick(int);
+    callback play-track(int);
+    callback toggle();
+    callback stop();
+    callback step(int);
+    callback seek(float);
+    callback volume-changed();
+    callback options-changed();
+    callback export-all();
+    callback export-selected();
+    callback close-window();
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    // The list follows the picked track (keys, previous/next, the next track
+    // playing on its own): it scrolls only as far as needed to show the row.
+    changed picked => { root.scroll-to-picked(); }
+
+    function scroll-to-picked() {
+        if root.picked < 0 {
+            return;
+        }
+        let top = root.picked * Theme.row-height;
+        let bottom = top + Theme.row-height;
+        if top < -track-list.content-y {
+            track-list.content-y = -top;
+        } else if bottom > -track-list.content-y + track-list.visible-height {
+            track-list.content-y = min(0px, track-list.visible-height - bottom);
+        }
+    }
+
+    MenuBar {
+        Menu {
+            title: @tr("Export");
+            MenuItem {
+                title: @tr("Export all as WAV…");
+                icon: @image-url("icons/menu/export.svg");
+                enabled: root.tracks.length > 0;
+                activated => { root.export-all(); }
+            }
+            MenuItem {
+                title: @tr("Export the selected track as WAV…");
+                icon: @image-url("icons/menu/export.svg");
+                enabled: root.picked >= 0;
+                activated => { root.export-selected(); }
+            }
+        }
+        Menu {
+            title: @tr("Options");
+            MenuItem {
+                title: @tr("Start playing when the file is opened");
+                icon: root.autoplay ? @image-url("icons/menu/check.svg") : @image-url("");
+                activated => {
+                    root.autoplay = !root.autoplay;
+                    root.options-changed();
+                }
+            }
+            MenuItem {
+                title: @tr("Play the next track automatically");
+                icon: root.play-next ? @image-url("icons/menu/check.svg") : @image-url("");
+                activated => {
+                    root.play-next = !root.play-next;
+                    root.options-changed();
+                }
+            }
+            MenuItem {
+                title: @tr("Show the track name hash");
+                icon: root.show-hash ? @image-url("icons/menu/check.svg") : @image-url("");
+                activated => {
+                    root.show-hash = !root.show-hash;
+                    root.options-changed();
+                }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " {
+                root.toggle();
+            } else if e.text == Key.UpArrow {
+                if root.tracks.length > 0 {
+                    root.pick(max(0, root.picked - 1));
+                }
+            } else if e.text == Key.DownArrow {
+                if root.tracks.length > 0 {
+                    root.pick(min(root.tracks.length - 1, root.picked + 1));
+                }
+            } else if e.text == Key.Return {
+                if root.picked >= 0 {
+                    root.play-track(root.picked);
+                }
+            } else if e.text == Key.LeftArrow {
+                root.step(-1);
+            } else if e.text == Key.RightArrow {
+                root.step(1);
+            } else if e.text == Key.Escape {
+                root.close-window();
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+        VerticalLayout {
+            Rectangle {
+                vertical-stretch: 1;
+                track-list := ListView {
+                    for t[i] in root.tracks: Rectangle {
+                        height: Theme.row-height;
+                        background: i == root.picked ? Theme.accent-subtle : track-area.has-hover ? Theme.hover : mod(i, 2) == 1 ? Theme.stripe : transparent;
+                        accessible-role: list-item;
+                        accessible-label: t.name + ", " + t.rate + ", " + t.codec + ", " + t.length;
+                        accessible-item-selected: i == root.picked;
+                        track-area := TouchArea {
+                            clicked => {
+                                keys.focus();
+                                root.pick(i);
+                            }
+                            double-clicked => { root.play-track(i); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.space-s;
+                            padding-right: Theme.space-m;
+                            spacing: Theme.space-s;
+                            Image {
+                                width: 14px;
+                                source: i == root.current && root.playing ? @image-url("icons/play.svg") : i == root.current && root.paused ? @image-url("icons/pause.svg") : @image-url("");
+                                colorize: Theme.accent;
+                                image-fit: contain;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                text: t.name;
+                                font-family: root.show-hash ? root.mono-font : "";
+                                color: i == root.current ? Theme.accent : Theme.text;
+                            }
+                            Text {
+                                width: 90px;
+                                vertical-alignment: center;
+                                text: t.rate;
+                                overflow: elide;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                width: 110px;
+                                vertical-alignment: center;
+                                text: t.codec;
+                                overflow: elide;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                width: 52px;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                                text: t.length;
+                                font-family: root.mono-font;
+                                color: Theme.text-muted;
+                            }
+                        }
+                    }
+                }
+                if root.loading: Spinner {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 36px;
+                    height: 36px;
+                    indeterminate: true;
+                }
+                if root.error != "": Text {
+                    x: Theme.space-l;
+                    width: parent.width - 2 * Theme.space-l;
+                    y: Theme.space-l;
+                    text: root.error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            HorizontalLayout {
+                padding-left: Theme.space-m;
+                padding-right: Theme.space-m;
+                padding-top: Theme.space-xs;
+                padding-bottom: Theme.space-xs;
+                spacing: Theme.space-s;
+                CopyText {
+                    horizontal-stretch: 1;
+                    text: root.status != "" ? root.status : root.summary;
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                }
+            }
+            Rectangle {
+                background: Theme.surface;
+                VerticalLayout {
+                    padding: Theme.space-s;
+                    spacing: Theme.space-xs;
+                    Rectangle {
+                        height: 18px;
+                        Rectangle {
+                            x: 4px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width - 8px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: Theme.border;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * root.position;
+                                border-radius: 2.5px;
+                                background: Theme.accent;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            accessible-role: slider;
+                            accessible-label: @tr("Position in the track");
+                            accessible-value-minimum: 0;
+                            accessible-value-maximum: 1;
+                            accessible-value: root.position;
+                            clicked => { root.seek(max(0, min(1, (self.mouse-x - 4px) / (self.width - 8px)))); }
+                            moved => {
+                                if self.pressed {
+                                    root.seek(max(0, min(1, (self.mouse-x - 4px) / (self.width - 8px))));
+                                }
+                            }
+                        }
+                    }
+                    // Time and volume take the same width, so the transport buttons sit
+                    // centred in the row; each button is centred in a cell spanning the
+                    // row's height, so all share one midline with the larger play button.
+                    HorizontalLayout {
+                        spacing: 2px;
+                        Text {
+                            width: 124px;
+                            vertical-alignment: center;
+                            text: root.time;
+                            font-family: root.mono-font;
+                            font-size: Theme.font-small;
+                            color: Theme.text-muted;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 32px;
+                            IconButton {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/stop.svg");
+                                label: @tr("Stop");
+                                enabled: root.current >= 0;
+                                clicked => { root.stop(); }
+                            }
+                        }
+                        Rectangle {
+                            width: 32px;
+                            IconButton {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/prev.svg");
+                                label: @tr("Previous track (←)");
+                                enabled: root.tracks.length > 1;
+                                clicked => { root.step(-1); }
+                            }
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 40px;
+                            IconButton {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                background: Theme.accent-subtle;
+                                icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                // The play triangle's visual centre is left of its box.
+                                icon-shift-x: root.playing ? 0px : 1.5px;
+                                label: root.playing ? @tr("Pause (Space)") : @tr("Play (Space)");
+                                enabled: root.tracks.length > 0;
+                                tint: Theme.accent;
+                                clicked => { root.toggle(); }
+                            }
+                        }
+                        Rectangle {
+                            width: 32px;
+                            IconButton {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/next.svg");
+                                label: @tr("Next track (→)");
+                                enabled: root.tracks.length > 1;
+                                clicked => { root.step(1); }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            width: 124px;
+                            spacing: Theme.space-xs;
+                            Image {
+                                width: 18px;
+                                source: @image-url("icons/audio.svg");
+                                colorize: Theme.text-muted;
+                                image-fit: contain;
+                            }
+                            Slider {
+                                horizontal-stretch: 1;
+                                minimum: 0;
+                                maximum: 1;
+                                value <=> root.volume;
+                                accessible-label: @tr("Volume");
+                                changed(v) => { root.volume-changed(); }
+                            }
+                        }
+                    }
                 }
             }
         }
