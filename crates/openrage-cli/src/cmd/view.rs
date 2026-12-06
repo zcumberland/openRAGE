@@ -37,6 +37,11 @@ pub(crate) fn cmd_model(
         let glb = openrage_app::models::to_glb(&model, stem, &look).context("model has nothing to export")?;
         fs::write(out, &glb).with_context(|| format!("writing {}", out.display()))?;
         outln!("Wrote {} ({})", out.display(), human(glb.len() as u64));
+        if let Some(facts) = openrage_app::models::collision_facts(&model) {
+            let beside = out.with_extension("json");
+            fs::write(&beside, facts).with_context(|| format!("writing {}", beside.display()))?;
+            outln!("Wrote {} (the collision's material types)", beside.display());
+        }
         for (reason, n) in model.rigid_meshes(&look) {
             let meshes = if n == 1 { "mesh" } else { "meshes" };
             outln!("  note: {n} {meshes} with skin weights exported rigid: {}", reason.describe());

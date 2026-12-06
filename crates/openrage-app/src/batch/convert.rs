@@ -37,6 +37,11 @@ fn convert_model(ctx: &Context, path: &Path, vpath: &str) -> Result<()> {
     let glb = crate::models::to_glb(&model, &stem, &model.default_look()).context("the model has nothing to export")?;
     let target = free_path(path.with_extension("glb"));
     fs::write(&target, glb).with_context(|| format!("writing {}", target.display()))?;
+    // A collision's materials, which the mesh cannot name, go beside it.
+    if let Some(facts) = crate::models::collision_facts(&model) {
+        let beside = target.with_extension("json");
+        fs::write(&beside, facts).with_context(|| format!("writing {}", beside.display()))?;
+    }
     Ok(fs::remove_file(path)?)
 }
 

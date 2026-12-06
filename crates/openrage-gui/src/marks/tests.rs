@@ -148,7 +148,9 @@ fn models_are_offered_as_gltf() {
     assert!(offers_models(&l, &item("d", ItemKind::Dir)), "a folder may hold models");
     assert!(offers_models(&l, &item("e.rpf", ItemKind::Archive)));
     assert!(!offers_models(&l, &item("a.ytd", ItemKind::Resource)));
-    assert!(!offers_models(&l, &item("a.ybn", ItemKind::Resource)), "collisions are not exported as models");
+    assert!(!offers_models(&l, &item("a.ybn", ItemKind::Resource)), "GTA V collisions are not exported");
+    assert!(offers_models(&l, &item("a.#bn", ItemKind::Resource)), "GTA VI collisions are");
+    assert!(offers_models(&l, &item("navmesh[1][2].#nv", ItemKind::Resource)));
     let removed = Item { mark: Some(Mark::Removed), ..item("adder.yft", ItemKind::Resource) };
     assert!(!offers_models(&l, &removed));
     let history = listing("?history", Location::History, Vec::new());

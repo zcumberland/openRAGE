@@ -1394,6 +1394,29 @@ pub fn to_glb(model: &LoadedModel, name: &str, look: &Look) -> Option<Vec<u8>> {
     ))
 }
 
+/// What the `.glb` of a collision cannot say, as JSON: for each of its materials, in their order, the game's
+/// material type and the number of triangles that have it. `None` for a model that is no collision.
+pub fn collision_facts(model: &LoadedModel) -> Option<String> {
+    let types = rage_formats::ybn::MATERIAL_BASE..rage_formats::ybn::MATERIAL_BASE + 0x1_0000;
+    let [(_, collision)] = model.drawables.as_slice() else { return None };
+    if collision.shaders.is_empty() || !collision.shaders.iter().all(|s| types.contains(&s.name_hash)) {
+        return None;
+    }
+    let materials: Vec<serde_json::Value> = (0..collision.shaders.len())
+        .map(|i| {
+            let hash = collision.shaders[i].name_hash;
+            let meshes = collision.meshes.iter().filter(|m| usize::from(m.shader) == i);
+            serde_json::json!({
+                "material": i,
+                "type": format!("0x{:04x}", hash - types.start),
+                "name": rage_formats::shaders::label(hash),
+                "triangles": meshes.map(|m| m.indices.len() / 3).sum::<usize>(),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({ "materials": materials })).ok()
+}
+
 impl LoadedModel {
     /// The skeleton [`to_glb`] binds the meshes of drawable `d` to: the
     /// model's, else (or if it has no bones) the drawable's own.
@@ -2466,5 +2489,28 @@ mod tests {
         assert!(weights[0] > weights[1] && (weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         let (bones, _) = nearest_bones(&segments, [0.1, 0.0, 0.4]);
         assert_eq!(bones[0], 2);
+    }
+
+    #[test]
+    fn the_facts_of_a_collision_name_each_material_type_and_its_triangles() {
+        use rage_formats::drawable::{Mesh, Shader};
+        let base = rage_formats::ybn::MATERIAL_BASE;
+        let shader = |kind: u32| Shader { name_hash: base + kind, ..Default::default() };
+        let mesh =
+            |shader: u16, triangles: usize| Mesh { shader, indices: vec![0; triangles * 3], ..Default::default() };
+        let collision = Drawable {
+            shaders: vec![shader(0x3657), shader(0x12)],
+            meshes: vec![mesh(0, 2), mesh(1, 5), mesh(0, 1)],
+            ..Default::default()
+        };
+        let model = LoadedModel::from_drawables(vec![("collision".to_owned(), collision.clone())]);
+        let facts: serde_json::Value = serde_json::from_str(&collision_facts(&model).expect("a collision")).unwrap();
+        let materials = facts["materials"].as_array().unwrap();
+        assert_eq!(materials.len(), 2);
+        assert_eq!((materials[0]["type"].as_str(), materials[0]["triangles"].as_u64()), (Some("0x3657"), Some(3)));
+        assert_eq!((materials[1]["type"].as_str(), materials[1]["triangles"].as_u64()), (Some("0x0012"), Some(5)));
+        // A model with a shader of its own is no collision.
+        let drawn = Drawable { shaders: vec![Shader { name_hash: 0x1234, ..Default::default() }], ..collision };
+        assert_eq!(collision_facts(&LoadedModel::from_drawables(vec![("model".to_owned(), drawn)])), None);
     }
 }

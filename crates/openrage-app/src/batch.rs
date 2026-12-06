@@ -62,8 +62,9 @@ pub enum Kind {
     Model,
 }
 
-/// Models the glTF export writes: drawables, fragments and drawable dictionaries of every game.
-const MODELS: [&str; 9] = [".ydr", ".yft", ".ydd", ".wdr", ".wft", ".wdd", ".#dr", ".#ft", ".#dd"];
+/// Models the glTF export writes: drawables, fragments and drawable dictionaries of every game, and the
+/// collisions and navigation meshes of GTA VI.
+const MODELS: [&str; 11] = [".ydr", ".yft", ".ydd", ".wdr", ".wft", ".wdd", ".#dr", ".#ft", ".#dd", ".#bn", ".#nv"];
 
 impl Kind {
     /// The kind of the file called `name`, if it has a converter.
