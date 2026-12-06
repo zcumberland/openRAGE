@@ -22,6 +22,10 @@ const PATTERNS_64K: [[i8; 16]; 5] = [
     [0, 0, 0, 1, -1, 2, 3, -2, -3, 4, -4, 5, -5, 6, -6, 7],
     [0, 0, 0, 0, 1, -1, 2, -2, -3, 3, -4, 4, -5, 5, -6, 6],
 ];
+/// For a volume: the axis each address bit inside a 4 KiB tile comes from, after the bits inside the element,
+/// lowest first; the bits of one axis come in order. By the element size (`GFX10_SW_4K_S3_RBPLUS`).
+const PATTERNS_4K_3D: [&[u8]; 5] = [b"xxzyzyxzyxzy", b"xzyzyxzyxzy", b"xyzyxzyxzy", b"xzyxzyxzy", b"zyxzyxzy"];
+
 /// Per element size: the step, in elements, of the grid on which the small
 /// levels sit inside their shared tile.
 const TAIL_GRID: [(usize, usize); 5] = [(16, 16), (16, 8), (8, 8), (8, 4), (4, 4)];
@@ -207,6 +211,42 @@ impl Layout {
         }
         Some(out)
     }
+}
+
+/// The elements of a volume with one level, slice after slice in rows, from its 4 KiB tiles: `stored` is
+/// whole tiles, which follow each other across, then down, then from slice to slice. `None` if `stored` is
+/// not that long or the format is not known.
+pub(crate) fn untile_volume(width: u32, height: u32, depth: u32, format: u32, stored: &[u8]) -> Option<Vec<u8>> {
+    let element = element_bytes(format)?;
+    let block = if is_block_format(format) { 4 } else { 1 };
+    let pattern = *PATTERNS_4K_3D.get(element.trailing_zeros() as usize).filter(|_| element.is_power_of_two())?;
+    let size = [(width as usize).div_ceil(block), (height as usize).div_ceil(block), depth as usize];
+    // Per axis: where the bits of a coordinate go inside a tile, and how many elements a tile has along it.
+    let mut places: [Vec<usize>; 3] = Default::default();
+    for (bit, axis) in pattern.iter().enumerate() {
+        places[usize::from(axis - b'x')].push(bit + element.trailing_zeros() as usize);
+    }
+    let tile: [usize; 3] = std::array::from_fn(|axis| 1 << places[axis].len());
+    let tiles: [usize; 3] = std::array::from_fn(|axis| size[axis].div_ceil(tile[axis]));
+    if tiles.iter().try_fold(4096usize, |n, t| n.checked_mul(*t))? != stored.len() {
+        return None;
+    }
+    let part = |axis: usize, v: usize| -> usize {
+        let inside = v % tile[axis];
+        places[axis].iter().enumerate().fold(0, |acc, (k, bit)| acc | (inside >> k & 1) << bit)
+    };
+    let x_parts: Vec<usize> = (0..size[0]).map(|x| ((x / tile[0]) * 4096) | part(0, x)).collect();
+    let mut out = Vec::with_capacity(size.iter().product::<usize>() * element);
+    for z in 0..size[2] {
+        for y in 0..size[1] {
+            let row = (((z / tile[2]) * tiles[1] + y / tile[1]) * tiles[0] * 4096) | part(1, y) | part(2, z);
+            for x_part in &x_parts {
+                let at = row + x_part;
+                out.extend_from_slice(stored.get(at..at + element)?);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// How the data of a texture outside the pools is tiled.
