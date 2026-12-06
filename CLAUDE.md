@@ -27,6 +27,18 @@ cargo test --workspace
 Changes under `plugins/` also need `cargo test --manifest-path plugins/Cargo.toml`.
 A new dependency must pass `cargo deny check licenses`.
 
+Any change to `Cargo.lock` (a new, removed or upgraded dependency) also needs the generated licence list
+brought up to date and committed with it; CI fails otherwise:
+
+```sh
+python dev/third_party_licenses.py          # writes THIRD_PARTY_LICENSES.md and crates/openrage-app/src/third_party_licenses.json
+python dev/third_party_licenses.py --check  # what CI runs
+```
+
+It needs `cargo-about` 0.9.3, the version CI uses: `cargo install --locked --features cli cargo-about@0.9.3`.
+On Windows, a branch that does not have the change "Licence list: the script runs on Windows" yet needs
+`python -X utf8 dev/third_party_licenses.py`, and its `--check` fails falsely on a CRLF checkout.
+
 ## Workflow for every change
 
 1. **Issue first.** Every change, todo and bug found along the way gets an issue on `zcumberland/openRAGE`
