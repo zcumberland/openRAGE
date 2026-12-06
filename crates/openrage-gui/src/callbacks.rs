@@ -307,8 +307,9 @@ fn open_clip_dictionary_row(ui: &AppWindow, i: i32) -> bool {
     select_row_if_other(ui, i);
     if let Some((model, ycd)) = with_app(|a| Some((a.suggestions.first()?.clone(), a.suggest_ycd.clone()))) {
         open_model_with_animation(ui, model, ycd);
-    } else if with_app(|a| a.suggest_pending) {
-        // Opens once the models are found.
+    } else if with_app(|a| a.suggest_pending) || ui.get_preview_loading() {
+        // Opens once the models are found. A search hit is still being looked up in its
+        // folder at this point: the search for models starts when that is done.
         with_app(|a| a.play_when_ready = true);
         ui.set_status("Looking for a model to play the animation on…".into());
     } else {
