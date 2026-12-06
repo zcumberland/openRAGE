@@ -40,7 +40,7 @@ pub(crate) fn load_ytd(
         Node::ArchiveFile(rpf, id) => gta5_ytd(&rpf, id, path),
         Node::Rpf8File(rpf, i) => rdr2_ytd(&rpf, i),
         Node::Gta4File(a, id) => gta4_ytd(&a, id, path),
-        // An RDR2 dictionary replaced in lml/replace (an RSC8 file).
+        // An RDR2 dictionary replaced in lml/replace (an RSC8 file), or a GTA VI one extracted to a file.
         Node::PlainFile(p) => rsc8_ytd(&p, path),
         Node::Rpf9File(rpf, i) => openrage_app::textures::gta6_dictionary(&rpf, i),
         _ => bail!("{path} is not a file inside an archive"),
@@ -53,8 +53,12 @@ fn rdr2_ytd(rpf: &rage_rpf::rpf8::Rpf8, i: usize) -> Result<rage_formats::ytd::T
 }
 
 fn rsc8_ytd(p: &Path, path: &str) -> Result<rage_formats::ytd::TextureDictionary> {
-    let res = rage_rpf::rpf8::parse_resource_file(&std::fs::read(p)?)
-        .with_context(|| format!("{path} is not a file inside an archive or an RSC8 resource"))?;
+    let file = std::fs::read(p)?;
+    if let Some(dict) = openrage_app::textures::gta6_dictionary_file(&file) {
+        return dict;
+    }
+    let res = rage_rpf::rpf8::parse_resource_file(&file)
+        .with_context(|| format!("{path} is not a file inside an archive or an extracted resource"))?;
     Ok(rage_formats::ytd::parse_rdr2(&res)?)
 }
 

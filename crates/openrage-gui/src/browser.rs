@@ -505,12 +505,20 @@ fn list_plain_file(
     if is_texture_pool(&vpath) {
         return Ok((list_pool(vpath, &file, origin)?, None));
     }
-    // An RDR2 dictionary replaced in lml/replace: a loose RSC8 file.
-    if !(is_texture_dict(&vpath) && rage_mods::overlay::is_rdr2(ctx.game_dir)) {
+    if !is_texture_dict(&vpath) {
         return ctx.list_parent_selecting(&vpath);
     }
-    let res = std::fs::read(&file)
-        .ok()
+    let bytes = std::fs::read(&file).ok();
+    // A GTA VI dictionary extracted to a file of its own.
+    if let Some(dict) = bytes.as_deref().and_then(openrage_app::textures::gta6_dictionary_file) {
+        let dict = dict.map_err(|e| RpfError::BadResource { path: vpath.clone(), reason: format!("{e:#}") })?;
+        return Ok((texture_listing(vpath, dict, origin, true), None));
+    }
+    // An RDR2 dictionary replaced in lml/replace: a loose RSC8 file.
+    if !rage_mods::overlay::is_rdr2(ctx.game_dir) {
+        return ctx.list_parent_selecting(&vpath);
+    }
+    let res = bytes
         .and_then(|b| rage_rpf::rpf8::parse_resource_file(&b))
         .ok_or_else(|| RpfError::BadResource { path: vpath.clone(), reason: "not an RSC8 resource".into() })?;
     let dict = rage_formats::ytd::parse_rdr2(&res)
