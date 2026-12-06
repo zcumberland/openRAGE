@@ -381,3 +381,81 @@ fn a_large_resource_added_by_the_editor_keeps_its_size() {
     let id = rpf.find_child(Rpf7::ROOT, "big.ydr").unwrap();
     assert_eq!(rpf.entry(id).size(), 0x0100_0010);
 }
+
+/// What NG decryption with [`fake_keys`] makes of every full block.
+const LAST_ROUND: [u32; 4] = [0x0403_0201, 0x0807_0605, 0x0C0B_0A09, 0x100F_0E0D];
+
+fn encrypted_file(s: &Scratch) -> std::path::PathBuf {
+    let items = vec![
+        Item::Dir { name: "", first: 1, count: 2 },
+        Item::Dir { name: "data", first: 3, count: 0 },
+        Item::File { name: "e.bin", data: vec![0x55; 40], compress: false, flag: 1 },
+    ];
+    s.write("encrypted.rpf", &common::build(&items))
+}
+
+#[test]
+fn renaming_an_encrypted_file_stores_it_decrypted() {
+    let s = Scratch::new();
+    let path = encrypted_file(&s);
+    let keys = fake_keys([0; 32], LAST_ROUND);
+    let plain = Rpf7::open(&path, Some(keys.clone())).unwrap().read(2).unwrap();
+    assert_eq!(plain[..16], (1..=16).collect::<Vec<u8>>()[..]);
+    let mut ed = ArchiveEditor::open(&path, Some(keys)).unwrap();
+    ed.rename("e.bin", "data/renamed.bin").unwrap();
+    ed.commit(&mut |_| Ok(())).unwrap();
+    // The key of an encrypted file is picked by its name: read without keys, the file is what it was.
+    let rpf = Rpf7::open(&path, None).unwrap();
+    let data = rpf.find_child(Rpf7::ROOT, "data").unwrap();
+    let renamed = rpf.find_child(data, "renamed.bin").unwrap();
+    assert!(matches!(rpf.entry(renamed).kind, EntryKind::Binary { encrypted: false, size: 40, .. }));
+    assert_eq!(rpf.read(renamed).unwrap(), plain);
+}
+
+#[test]
+fn an_encrypted_file_keeps_its_bytes_when_only_its_folder_changes() {
+    let s = Scratch::new();
+    let path = encrypted_file(&s);
+    let mut ed = ArchiveEditor::open(&path, None).unwrap();
+    assert!(matches!(ed.rename("e.bin", "other.bin"), Err(RpfError::KeysRequired(_))), "a new name needs the keys");
+    assert_eq!(ed.exists("e.bin"), Some(false), "a refused rename changes nothing");
+    ed.rename("e.bin", "data/e.bin").unwrap();
+    ed.commit(&mut |_| Ok(())).unwrap();
+    let rpf = Rpf7::open(&path, None).unwrap();
+    let moved = rpf.find_child(rpf.find_child(Rpf7::ROOT, "data").unwrap(), "e.bin").unwrap();
+    assert!(matches!(rpf.entry(moved).kind, EntryKind::Binary { encrypted: true, .. }));
+}
+
+#[test]
+fn an_archive_with_a_table_keyed_by_its_name_cannot_be_renamed() {
+    let s = Scratch::new();
+    let open_table = flat(vec![file("a.txt", b"a")]);
+    let mut keyed = open_table.clone();
+    common::set_word(&mut keyed, 12, common::NG_MARKER);
+    let items = vec![
+        Item::Dir { name: "", first: 1, count: 3 },
+        Item::Dir { name: "dlc", first: 4, count: 0 },
+        file("keyed.rpf", &keyed),
+        file("open.rpf", &open_table),
+    ];
+    let path = s.write("outer.rpf", &common::build(&items));
+    let mut ed = ArchiveEditor::open(&path, None).unwrap();
+    assert!(error_text(ed.rename("keyed.rpf", "other.rpf")).contains("keyed.rpf: the table of this archive"));
+    ed.rename("keyed.rpf", "dlc/keyed.rpf").unwrap();
+    ed.rename("open.rpf", "renamed.rpf").unwrap();
+    assert_eq!((ed.exists("dlc/keyed.rpf"), ed.exists("renamed.rpf")), (Some(false), Some(false)));
+}
+
+#[test]
+fn scripts_cannot_be_renamed_and_nothing_becomes_a_script() {
+    let s = Scratch::new();
+    let resource =
+        |name| Item::Resource { name, stored: rsc7(0x0A), flags: (0x2800_0004, 0x3000_0000), size_field: None };
+    let path = s.write("scripts.rpf", &flat(vec![resource("a.ysc"), resource("b.ydr")]));
+    let mut ed = ArchiveEditor::open(&path, None).unwrap();
+    assert!(error_text(ed.rename("a.ysc", "c.ysc")).contains("a.ysc: scripts are encrypted"));
+    assert!(error_text(ed.rename("b.ydr", "b.ysc")).contains("b.ydr: scripts are encrypted"));
+    ed.rename("a.ysc", "scripts/a.ysc").unwrap();
+    ed.rename("b.ydr", "c.ydr").unwrap();
+    assert_eq!((ed.exists("scripts/a.ysc"), ed.exists("c.ydr")), (Some(false), Some(false)));
+}
