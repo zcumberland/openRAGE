@@ -31,6 +31,7 @@ def about_json() -> dict:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",  # not the console's code page, which Windows would take
     ).stdout
     return json.loads(out)
 
@@ -129,6 +130,11 @@ def markdown(data: dict) -> str:
     return "\n".join(out)
 
 
+def checked_out(path: Path) -> bytes:
+    """The file as it is committed: git on Windows may have checked it out with CRLF line ends."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="fail if the committed files are out of date")
@@ -139,7 +145,7 @@ def main() -> int:
         DATA: json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n",
     }
     if args.check:
-        stale = [p for p, content in files.items() if not p.exists() or p.read_bytes() != content.encode()]
+        stale = [p for p, content in files.items() if not p.exists() or checked_out(p) != content.encode()]
         for p in stale:
             print(f"{p.relative_to(ROOT)} is out of date: run python3 dev/third_party_licenses.py", file=sys.stderr)
         return 1 if stale else 0
