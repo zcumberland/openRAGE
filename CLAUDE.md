@@ -57,8 +57,10 @@ On Windows, a branch that does not have the change "Licence list: the script run
    (`Fixes #123`). Update `docs/` when a format finding or developer-facing behaviour changes, and note in the
    pull request when the website documentation needs a change.
 4. **Checks pass** (see above).
-5. **Into `bench`.** Merge the branch into `bench` (`git merge --no-ff <branch>`), so all open changes are
-   tested together. `bench` is never merged into `develop` and never the source of a pull request.
+5. **Into `bench` only when the user says so.** A change stays on its own branch, with its pull request,
+   until the user names it for `bench`; then merge that one branch (`git merge --no-ff <branch>`). Changes
+   go in one by one, so each can be tried on its own. Never merge into `bench` unasked. `bench` is never
+   merged into `develop` and never the source of a pull request.
 6. **Pull request against the fork's `develop`**, from the branch itself, with the label of its issue. It
    stays open until the user says the change goes into `develop`; the open pull requests are the list of
    what is pending. Do not merge or close them unasked.
@@ -67,7 +69,8 @@ On Windows, a branch that does not have the change "Licence list: the script run
    `develop`: the user sends the change upstream from that branch. Check by reading upstream
    (`git ls-remote` or a fetch of its URL; reading is fine, nothing is sent). When in doubt, keep it.
 
-`bench` takes `develop` regularly (`git merge develop`), so it stays `develop` plus all open branches.
+`bench` is `develop` plus the branches the user has asked for. It takes `develop` (`git merge develop`)
+when the user asks.
 
 ## Commits and pull requests
 
