@@ -109,6 +109,12 @@ pub(crate) fn offers_models(listing: &Listing, item: &Item) -> bool {
         && (matches!(item.kind, ItemKind::Dir | ItemKind::Archive) || Kind::of(&item.name) == Some(Kind::Model))
 }
 
+/// Whether "Extract as" offers sounds as WAV for an item: audio containers, and folders and archives that may hold some.
+pub(crate) fn offers_sounds(listing: &Listing, item: &Item) -> bool {
+    convertible(listing, item)
+        && (matches!(item.kind, ItemKind::Dir | ItemKind::Archive) || Kind::of(&item.name) == Some(Kind::Audio))
+}
+
 /// Ctrl+click (`range` false) or Shift+click on visible row `row`.
 pub(crate) fn mark_row(ui: &AppWindow, row: usize, range: bool) {
     with_app(|a| {
@@ -154,6 +160,7 @@ struct Shown {
     textures: bool,
     xml: bool,
     models: bool,
+    sounds: bool,
 }
 
 fn shown(a: &App) -> Shown {
@@ -166,6 +173,7 @@ fn shown(a: &App) -> Shown {
         textures: offered.iter().any(|o| o.0),
         xml: offered.iter().any(|o| o.1),
         models: marked.iter().any(|&i| offers_models(listing, &listing.items[i])),
+        sounds: marked.iter().any(|&i| offers_sounds(listing, &listing.items[i])),
     }
 }
 
@@ -186,6 +194,7 @@ pub(crate) fn show(ui: &AppWindow, announce: bool) {
     ui.set_marked_textures(shown.textures);
     ui.set_marked_xml(shown.xml);
     ui.set_marked_models(shown.models);
+    ui.set_marked_sounds(shown.sounds);
     if shown.count > 0 {
         ui.set_can_extract(true);
     }

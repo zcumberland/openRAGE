@@ -22,7 +22,8 @@ fn rows(listing: &Listing, visible: &[usize], dup: duplicate_ui::DupGame) -> Vec
             let (as_textures, as_xml) = marks::offers(listing, item);
             let can_duplicate = duplicate_ui::offered(dup, listing, item);
             let as_models = marks::offers_models(listing, item);
-            FileRow { can_duplicate, as_textures, as_xml, as_models, ..file_row(item) }
+            let as_sounds = marks::offers_sounds(listing, item);
+            FileRow { can_duplicate, as_textures, as_xml, as_models, as_sounds, ..file_row(item) }
         })
         .collect()
 }

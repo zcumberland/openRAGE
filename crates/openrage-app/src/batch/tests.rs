@@ -120,7 +120,11 @@ fn conversion_names_are_parsed() {
     assert!(Conversions::parse("xml").expect("xml").meta_xml);
     let glb = Conversions::parse("glb").expect("glb");
     assert!(glb.models_glb && glb.textures.is_none() && !glb.meta_xml);
-    let all = Conversions { textures: Some(TextureFormat::Png), meta_xml: true, models_glb: true };
+    let wav = Conversions::parse("wav").expect("wav");
+    assert!(wav.sounds_wav && wav.textures.is_none() && !wav.meta_xml && !wav.models_glb);
+    assert_eq!(wav.for_file("radio.AWC"), Some(Conversion::Wav));
+    assert_eq!(glb.for_file("radio.awc"), None);
+    let all = Conversions { textures: Some(TextureFormat::Png), meta_xml: true, models_glb: true, sounds_wav: true };
     assert_eq!(Conversions::parse("all"), Some(all));
     assert_eq!(glb.for_file("adder.YFT"), Some(Conversion::Glb));
     assert_eq!(glb.for_file("prop.ydr"), Some(Conversion::Glb));
@@ -285,6 +289,49 @@ fn a_texture_dictionary_becomes_a_folder_of_dds_images() {
     assert_eq!(s.written(), ["skin/alpha.dds", "skin/beta.dds"]);
     assert!(s.read("skin/beta.dds").starts_with(b"DDS "));
     assert_eq!(sum.converted, 1);
+}
+
+/// An audio container with one PCM sound (id 0x1234) of four samples.
+fn awc_bytes() -> Vec<u8> {
+    let samples: Vec<u8> = [0i16, 1000, -1000, 32767].iter().flat_map(|s| s.to_le_bytes()).collect();
+    let (format_at, data_at) = (36usize, 60usize);
+    let chunk = |kind: u8, size: usize, at: usize| (u64::from(kind) << 56) | ((size as u64) << 28) | at as u64;
+    let mut out = b"ADAT".to_vec();
+    out.extend_from_slice(&1u16.to_le_bytes()); // version
+    out.extend_from_slice(&0xFF00u16.to_le_bytes()); // flags
+    out.extend_from_slice(&1u32.to_le_bytes()); // streams
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(0x1234u32 | (2 << 29)).to_le_bytes()); // id, two chunks
+    out.extend_from_slice(&chunk(rage_formats::awc::CHUNK_FORMAT, 24, format_at).to_le_bytes());
+    out.extend_from_slice(&chunk(rage_formats::awc::CHUNK_DATA, samples.len(), data_at).to_le_bytes());
+    let mut format = [0u8; 24];
+    format[0..4].copy_from_slice(&4u32.to_le_bytes()); // samples
+    format[8..10].copy_from_slice(&22050u16.to_le_bytes());
+    out.extend_from_slice(&format);
+    out.extend_from_slice(&samples);
+    out
+}
+
+#[test]
+fn an_audio_container_becomes_a_folder_of_wav_files() {
+    let s = Scratch::new("sounds");
+    let mut w = ArchiveWriter::new();
+    w.add_file("sfx/radio.awc", awc_bytes()).expect("file");
+    w.add_file("sfx/broken.awc", b"no container".to_vec()).expect("file");
+    w.add_file("sfx/note.txt", b"text".to_vec()).expect("file");
+    fs::write(s.game().join("audio.rpf"), w.build().expect("archive")).expect("archive file");
+    let sum = s.run(&["audio.rpf/sfx"], "wav");
+    assert_eq!(s.written(), ["sfx/broken.awc", "sfx/note.txt", "sfx/radio/radio_00001234.wav"]);
+    let wav = s.read("sfx/radio/radio_00001234.wav");
+    assert!(wav.starts_with(b"RIFF") && wav.ends_with(&32767i16.to_le_bytes()), "four samples of PCM");
+    assert_eq!(s.read("sfx/broken.awc"), b"no container", "what is no container stays as it is");
+    assert_eq!((sum.converted, sum.unconverted), (1, 2), "the text file has no converter");
+    assert!(sum.failures[0].starts_with("sfx/broken.awc: not converted, extracted as it is ("), "{:?}", sum.failures);
+    // Without `wav` the container is written as it is.
+    let raw = Scratch::new("sounds-raw");
+    fs::copy(s.game().join("audio.rpf"), raw.game().join("audio.rpf")).expect("copy");
+    raw.run(&["audio.rpf/sfx/radio.awc"], "png");
+    assert_eq!(raw.written(), ["radio.awc"]);
 }
 
 #[test]
