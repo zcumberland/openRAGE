@@ -390,6 +390,7 @@ export struct FileRow {
     as-textures: bool,
     as-xml: bool,
     as-models: bool,
+    as-sounds: bool,
 }
 
 // A small filled triangle, drawn as a shape. The arrows that fonts have (▸ ▾ ▴ ▶) are missing from the
@@ -741,10 +742,12 @@ component FileItem inherits Rectangle {
     in property <bool> marked-textures;
     in property <bool> marked-xml;
     in property <bool> marked-models;
+    in property <bool> marked-sounds;
     property <bool> multi: item.marked && root.marked-count > 1;
     property <bool> offer-textures: root.multi ? root.marked-textures : item.as-textures;
     property <bool> offer-xml: root.multi ? root.marked-xml : item.as-xml;
     property <bool> offer-models: root.multi ? root.marked-models : item.as-models;
+    property <bool> offer-sounds: root.multi ? root.marked-sounds : item.as-sounds;
     // How the click in progress started: 0 plain, 1 with Ctrl (adds the row), 2 with Shift (a range).
     property <int> click-mode;
     callback select();
@@ -962,7 +965,7 @@ component FileItem inherits Rectangle {
                 icon: @image-url("icons/menu/extract.svg");
                 activated => { root.action("extract"); }
             }
-            if !root.history-mode && (root.offer-textures || root.offer-xml || root.offer-models): Menu {
+            if !root.history-mode && (root.offer-textures || root.offer-xml || root.offer-models || root.offer-sounds): Menu {
                 title: root.multi ? @tr("Extract {} selected as", root.marked-count) : @tr("Extract as");
                 if root.offer-textures: MenuItem {
                     title: @tr("Textures as PNG…");
@@ -983,6 +986,11 @@ component FileItem inherits Rectangle {
                     title: @tr("Models as glTF…");
                     icon: @image-url("icons/menu/export.svg");
                     activated => { root.action("extract-as:glb"); }
+                }
+                if root.offer-sounds: MenuItem {
+                    title: @tr("Sounds as WAV…");
+                    icon: @image-url("icons/menu/export.svg");
+                    activated => { root.action("extract-as:wav"); }
                 }
                 if root.offer-textures && root.offer-xml: MenuItem {
                     title: @tr("Everything that can be converted…");
@@ -1709,7 +1717,8 @@ export component AppWindow inherits Window {
     in property <bool> marked-textures;
     in property <bool> marked-xml;
     in property <bool> marked-models;
-    // "Extract as": `png`, `dds`, `xml` or `all`.
+    in property <bool> marked-sounds;
+    // "Extract as": `png`, `dds`, `xml`, `glb`, `wav` or `all`.
     callback extract-as(string);
     callback file-open(int);
     callback row-action(int, string);
@@ -2121,6 +2130,12 @@ export component AppWindow inherits Window {
                     icon: @image-url("icons/menu/export.svg");
                     enabled: root.can-extract && !root.busy;
                     activated => { root.extract-as("glb"); }
+                }
+                MenuItem {
+                    title: @tr("Sounds as WAV…");
+                    icon: @image-url("icons/menu/export.svg");
+                    enabled: root.can-extract && !root.busy;
+                    activated => { root.extract-as("wav"); }
                 }
                 MenuItem {
                     title: @tr("Everything that can be converted…");
@@ -3340,6 +3355,7 @@ export component AppWindow inherits Window {
                                         marked-textures: root.marked-textures;
                                         marked-xml: root.marked-xml;
                                         marked-models: root.marked-models;
+                                        marked-sounds: root.marked-sounds;
                                         focused: list-scope.has-focus;
                                         archive-mode: root.archive-mode;
                                         texture-mode: root.texture-mode;
@@ -3392,6 +3408,7 @@ export component AppWindow inherits Window {
                                                 marked-textures: root.marked-textures;
                                                 marked-xml: root.marked-xml;
                                         marked-models: root.marked-models;
+                                        marked-sounds: root.marked-sounds;
                                                 focused: list-scope.has-focus;
                                                 archive-mode: root.archive-mode;
                                                 texture-mode: root.texture-mode;

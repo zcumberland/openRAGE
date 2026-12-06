@@ -155,6 +155,18 @@ fn models_are_offered_as_gltf() {
     assert!(!offers_models(&history, &item("adder.yft", ItemKind::Resource)));
 }
 
+#[test]
+fn audio_containers_are_offered_as_wav() {
+    let l = listing("x.rpf", disk(), Vec::new());
+    assert!(offers_sounds(&l, &item("radio.AWC", ItemKind::Resource)));
+    assert!(offers_sounds(&l, &item("d", ItemKind::Dir)), "a folder may hold containers");
+    assert!(offers_sounds(&l, &item("e.rpf", ItemKind::Archive)));
+    assert!(!offers_sounds(&l, &item("a.ytd", ItemKind::Resource)));
+    assert!(!offers_sounds(&l, &item("sounds.rel", ItemKind::Resource)), "audio data is no container");
+    let history = listing("?history", Location::History, Vec::new());
+    assert!(!offers_sounds(&history, &item("radio.awc", ItemKind::Resource)));
+}
+
 /// The folder shown in a window, with the row models built: folders and archives first (`d`, `e.rpf`),
 /// then `a.ytd`, `b.ymap`, `c.txt`.
 fn window() -> AppWindow {
