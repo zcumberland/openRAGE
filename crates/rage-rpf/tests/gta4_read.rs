@@ -376,3 +376,12 @@ fn a_file_object_is_shared_between_reads() {
     assert_eq!(archive.read(1).unwrap(), b"alpha");
     assert_eq!(handle.join().unwrap(), b"alpha");
 }
+
+#[test]
+fn a_packed_file_that_names_gigabytes_is_read_for_what_it_holds() {
+    let s = Scratch::new();
+    let stored = zlib(&b"zeta ".repeat(40));
+    let bytes = package_flat(false, vec![Item::Packed { name: "z.txt", stored, size: 0xFFFF_FFFF }]);
+    let rpf = open(&s, "big.rpf", &bytes).unwrap();
+    assert_eq!(rpf.read(1).unwrap(), b"zeta ".repeat(40));
+}
