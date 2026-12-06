@@ -313,6 +313,43 @@ pub struct Rpf9 {
     names: Mutex<Option<Arc<Names>>>,
 }
 
+/// Starts a GTA VI resource saved as a file of its own. The format is OpenRAGE's: the game has none for a
+/// resource outside an archive.
+pub const RESOURCE_FILE_MAGIC: &[u8; 4] = b"ORR9";
+
+/// A resource read from a file of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceFile {
+    /// The type number the archive's table had for it.
+    pub type_id: u8,
+    pub system: Vec<u8>,
+    pub graphics: Vec<u8>,
+}
+
+/// The header of a resource of type `type_id` whose parts have these flags in the archive's table.
+pub fn resource_file_header(type_id: u8, system_flags: u32, graphics_flags: u32) -> [u8; 16] {
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(RESOURCE_FILE_MAGIC);
+    header[4] = type_id;
+    header[8..12].copy_from_slice(&system_flags.to_le_bytes());
+    header[12..].copy_from_slice(&graphics_flags.to_le_bytes());
+    header
+}
+
+/// Reads a resource saved as a file of its own: the header of [`resource_file_header`] (magic, type
+/// number, the table's flags for the system and the graphics part), then the two parts unpacked. `None` if
+/// the file does not start so or is shorter than its header says.
+pub fn parse_resource_file(file: &[u8]) -> Option<ResourceFile> {
+    let (header, parts) = file.split_at_checked(16)?;
+    if &header[..4] != RESOURCE_FILE_MAGIC {
+        return None;
+    }
+    let system = (crate::word(header, 8) & 0x7fff_fff0) as usize;
+    let graphics = (crate::word(header, 12) & 0xffff_fff0) as usize;
+    let (system, rest) = parts.split_at_checked(system)?;
+    Some(ResourceFile { type_id: header[4], system: system.to_vec(), graphics: rest.get(..graphics)?.to_vec() })
+}
+
 impl Rpf9 {
     /// Whether these bytes start an RPF9 archive.
     pub fn is_rpf9(start: &[u8]) -> bool {
@@ -391,6 +428,14 @@ impl Rpf9 {
             }
             _ => None,
         }
+    }
+
+    /// The 16 bytes that start a resource written to a file of its own (see [`parse_resource_file`]); `None`
+    /// for other files. In the archive a resource has 16 empty bytes there, and its sizes only in the table.
+    pub fn resource_file_header(&self, entry: &Entry) -> Option<[u8; 16]> {
+        let e = self.native_entry(entry)?.1;
+        let Storage::Resource { system_flags, graphics_flags } = e.storage else { return None };
+        Some(resource_file_header(e.type_id, system_flags, graphics_flags))
     }
 
     /// The 32-bit name hash of an entry whose name is not known, if the

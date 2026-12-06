@@ -71,6 +71,14 @@ fn from_bytes_for(data: &[u8], rdr2: bool) -> Result<Xml> {
     if data.starts_with(b"RSC7") {
         return from_meta_resource(&Resource::from_rsc7(data)?);
     }
+    // A GTA VI resource extracted to a file of its own.
+    if let Some(file) = rage_rpf::rpf9::parse_resource_file(data) {
+        if !rage_formats::meta::is_gta6(&file.system) {
+            bail!("this GTA VI resource is not a metadata file");
+        }
+        let version = rage_formats::meta::VERSION_RDR2;
+        return from_resource(&Resource { version, system: file.system, graphics: file.graphics });
+    }
     if rage_formats::psin::is_psin(data) {
         return from_psin(data);
     }
@@ -255,5 +263,13 @@ mod tests {
         let xml = from_bytes_rdr2(b"<x/>").unwrap();
         assert_eq!((xml.encoding, xml.text.as_str()), (Encoding::Text, "<x/>"));
         assert!(from_bytes_rdr2(b"nothing").is_err());
+    }
+
+    #[test]
+    fn an_extracted_gta6_resource_that_is_no_metadata_says_so() {
+        let mut file = rage_rpf::rpf9::resource_file_header(2, 0x20, 0).to_vec();
+        file.extend([0u8; 0x20]);
+        let Err(error) = from_bytes(&file) else { panic!("read as metadata") };
+        assert_eq!(error.to_string(), "this GTA VI resource is not a metadata file");
     }
 }

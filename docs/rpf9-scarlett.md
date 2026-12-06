@@ -86,8 +86,8 @@ counter follows the position in the member, encrypted or not. The usual
 pattern (`0x400`, `0x400`, `0x1c00`) encrypts the first 2 KiB and 1 KiB of
 every 8 KiB after. The tail field was seen in one resource only.
 
-A resource starts with a clear 16-byte prefix. The encryption pattern and the
-chunks count from its end. Decoded, the system part is followed by the
+A resource starts with a clear 16-byte prefix, all zero in the 28 resources of two archives that were
+looked at. The encryption pattern and the chunks count from its end. Decoded, the system part is followed by the
 graphics part.
 
 A chunk record is 8 bytes: u32 start of the list *counted from the record*,
@@ -107,6 +107,24 @@ DEFLATE stream (layout 1).
 All members of the archives above up to 256 MiB, and all members of the
 archives inside them, were decoded with this: 790,347 members, with the zlib
 checksums and every decoded length matching.
+
+### A resource as a file of its own
+
+The game has no format for a resource outside an archive, and the sizes of the two parts are only in the
+archive's table, so a resource written to disk as its decoded bytes cannot be split again. OpenRAGE therefore
+writes 16 bytes of its own before them, in place of the empty prefix:
+
+| Offset | Size | Content |
+| ---: | ---: | --- |
+| 0 | 4 | `ORR9` |
+| 4 | 1 | the type number of the table |
+| 5 | 3 | zero |
+| 8 | 4 | the table's flags of the system part (size: `& 0x7ffffff0`) |
+| 12 | 4 | the table's flags of the graphics part (size: `& 0xfffffff0`) |
+
+The system part follows, then the graphics part, both unpacked and decrypted. `openrage extract` writes
+resources this way, and the readers of texture dictionaries, metadata, models, collisions and navigation
+meshes take such a file from disk.
 
 ## Names
 

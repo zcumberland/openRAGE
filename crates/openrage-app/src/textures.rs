@@ -120,6 +120,13 @@ pub fn gta6_dictionary(rpf: &rage_rpf::Rpf9, index: usize) -> Result<rage_format
     Ok(rage_formats::td6::parse(&system, &graphics)?)
 }
 
+/// The textures of a GTA VI dictionary extracted to a file of its own, given the file's bytes; `None` if they
+/// are no GTA VI resource file.
+pub fn gta6_dictionary_file(file: &[u8]) -> Option<Result<rage_formats::ytd::TextureDictionary>> {
+    let res = rage_rpf::rpf9::parse_resource_file(file)?;
+    Some(rage_formats::td6::parse(&res.system, &res.graphics).map_err(Into::into))
+}
+
 /// The extension of a GTA V model (`ydr`, `yft`, `ydd`) named by `vpath`.
 pub fn gta5_model_ext(vpath: &str) -> Option<&str> {
     let ext = vpath.rsplit('.').next()?;

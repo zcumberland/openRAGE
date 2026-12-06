@@ -347,9 +347,16 @@ pub fn resource(rpf: &Rpf9, index: usize) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((data, graphics))
 }
 
+/// The system and graphics parts of a resource extracted to a file of its own (see
+/// [`rpf9::parse_resource_file`]); `None` if `path` is no such file.
+pub fn resource_file(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let file = rpf9::parse_resource_file(&fs::read(path).ok()?)?;
+    Some((file.system, file.graphics))
+}
+
 /// Extracts from a GTA VI archive into `out`: one file (`file`), or
 /// everything below folder `dir`. Files are written unpacked, straight to
-/// disk; with `expand`, archives inside become folders. Unreadable files are
+/// disk, a resource after the header that says where its system part ends; with `expand`, archives inside become folders. Unreadable files are
 /// listed in `failures` and skipped.
 pub fn extract(
     rpf: &Rpf9,
@@ -401,6 +408,18 @@ fn extract_dir(rpf: &Rpf9, dir: &str, out: &Path, run: &mut ExtractRun) -> Resul
     Ok(())
 }
 
+/// Writes an entry unpacked, a resource after its header; returns the bytes written.
+fn write_entry(rpf: &Rpf9, entry: &Entry, out: &mut impl Write) -> Result<u64, rage_rpf::RpfError> {
+    // The archive's table alone knows the sizes of a resource's parts: the file gets them in a header.
+    let header = rpf.resource_file_header(entry);
+    if let Some(header) = &header {
+        out.write_all(header)?;
+    }
+    let copied = rpf.copy_to(entry, out)?;
+    out.flush()?;
+    Ok(copied + header.map_or(0, |h| h.len() as u64))
+}
+
 fn extract_entry(rpf: &Rpf9, entry: &Entry, rel: &str, out: &Path, run: &mut ExtractRun) -> Result<()> {
     let Some(path) = vfs::safe_relative_path(rel) else {
         run.summary.failures.push(format!("unsafe path {rel}"));
@@ -424,7 +443,7 @@ fn extract_entry(rpf: &Rpf9, entry: &Entry, rel: &str, out: &Path, run: &mut Ext
             return Ok(());
         }
     };
-    match rpf.copy_to(entry, &mut writer).and_then(|n| Ok(writer.flush().map(|()| n)?)) {
+    match write_entry(rpf, entry, &mut writer) {
         Ok(bytes) => {
             run.summary.files += 1;
             run.summary.bytes += bytes;

@@ -97,7 +97,7 @@ fn not_found(needs_more: bool, failure: Option<ModelError>) -> anyhow::Error {
     }
 }
 
-fn named(drawables: Vec<Drawable>) -> Vec<(String, Drawable)> {
+pub(crate) fn named(drawables: Vec<Drawable>) -> Vec<(String, Drawable)> {
     drawables
         .into_iter()
         .enumerate()
