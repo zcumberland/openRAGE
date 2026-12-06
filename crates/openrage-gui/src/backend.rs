@@ -65,26 +65,6 @@ pub(crate) fn prefer_file_drops(setting: bool) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn prefer_file_drops(_setting: bool) {}
 
-/// Has the menu bar and the context menus drawn in the window on Windows, as on Linux, in place of the system's.
-///
-/// Slint takes every entry out of the system's menu bar and puts it back whenever an entry changes, e.g.
-/// "Extract…" with every selection: the bar loses its height for a moment, and what is below it flashes white.
-/// Slint offers the choice only through `SLINT_NO_MUDA`, so it is set here unless the user set it.
-///
-/// Must be the first thing `main` does: the environment may only be changed while no other thread runs.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub(crate) fn draw_menus_in_window() {
-    if std::env::var_os("SLINT_NO_MUDA").is_none() {
-        // SAFETY: called at the start of `main`, before any other thread exists that could read the environment.
-        unsafe { std::env::set_var("SLINT_NO_MUDA", "1") };
-    }
-}
-
-/// Only Windows rebuilds a menu bar of the system in view.
-#[cfg(not(windows))]
-pub(crate) fn draw_menus_in_window() {}
-
 #[cfg(test)]
 mod tests {
     use super::Session;

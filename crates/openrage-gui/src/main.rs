@@ -1,8 +1,7 @@
 //! OpenRAGE graphical explorer.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
-// Slint's generated code allows `unsafe` for itself; our own code may not use it
-// (one exception: `backend::draw_menus_in_window`, which sets an environment variable).
+// Slint's generated code allows `unsafe` for itself; our own code may not use it.
 #![deny(unsafe_code)]
 
 mod about;
@@ -190,7 +189,6 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
 }
 
 fn main() -> anyhow::Result<()> {
-    backend::draw_menus_in_window();
     logging::init(Config::load().log_level.as_deref());
     let result = run();
     if let Err(e) = &result {
