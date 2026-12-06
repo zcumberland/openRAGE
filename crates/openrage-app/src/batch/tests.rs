@@ -140,7 +140,7 @@ fn files_with_a_converter_are_known_by_their_extension() {
     for name in ["a.ymap", "b.YTYP", "c.ymt", "d.#mt"] {
         assert_eq!(Kind::of(name), Some(Kind::Metadata), "{name}");
     }
-    for name in ["a.ydr", "B.YFT", "c.ydd", "d.wdr", "e.#ft"] {
+    for name in ["a.ydr", "B.YFT", "c.ydd", "d.wdr", "e.#ft", "f.#bn", "navmesh[1][2].#NV"] {
         assert_eq!(Kind::of(name), Some(Kind::Model), "{name}");
     }
     for name in ["a.ybn", "b.txt", "ytd", "c.rpf", ""] {
