@@ -149,7 +149,11 @@ fn a_chain_that_loops_back_is_an_error_however_many_buckets_lead_into_it() {
     assert!(map_objects(&res, BASE, 0).unwrap().is_empty());
     // The walk stops at the limit: the entry was not looked at more often.
     let mut seen = 0;
-    assert!(for_each_map_entry(&res, BASE, 2, |_| Ok(seen += 1)).is_err());
+    let count = |_| {
+        seen += 1;
+        Ok(())
+    };
+    assert!(for_each_map_entry(&res, BASE, 2, count).is_err());
     assert_eq!(seen, MAX_MAP_ENTRIES);
 }
 
