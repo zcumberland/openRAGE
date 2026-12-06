@@ -50,8 +50,10 @@ A new dependency must pass `cargo deny check licenses`.
 6. **Pull request against the fork's `develop`**, from the branch itself, with the label of its issue. It
    stays open until the user says the change goes into `develop`; the open pull requests are the list of
    what is pending. Do not merge or close them unasked.
-7. **Clean up.** Once the change is in `develop`, delete the branch locally and on `origin`. Not before:
-   until then the branch is the only clean copy of the change.
+7. **Keep the branch until the change is upstream.** A branch is deleted (locally and on `origin`) only
+   once its change is in upstream's `develop` (`Two-Play/openRAGE`), not when it is merged into this fork's
+   `develop`: the user sends the change upstream from that branch. Check by reading upstream
+   (`git ls-remote` or a fetch of its URL; reading is fine, nothing is sent). When in doubt, keep it.
 
 `bench` takes `develop` regularly (`git merge develop`), so it stays `develop` plus all open branches.
 
