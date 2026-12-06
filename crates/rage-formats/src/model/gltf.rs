@@ -10,7 +10,10 @@ use crate::drawable::{Drawable, Mesh, Shader, Skeleton};
 use crate::math::{self, Mat4};
 use crate::texture::Texture;
 
+mod clips;
 mod rigid;
+
+pub use clips::{BoneKeys, ClipKeys, write_glb_clips};
 pub use rigid::{Rigid, has_skin_weights, rigid_reason};
 
 fn esc(s: &str) -> String {

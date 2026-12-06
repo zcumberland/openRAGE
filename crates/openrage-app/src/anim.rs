@@ -195,6 +195,32 @@ impl Binding {
         self.tracks.iter().filter(|t| t.iter().any(Option::is_some)).count()
     }
 
+    /// Which of a bone's translation, rotation and scale the animation moves.
+    pub fn animated(&self, bone: usize) -> [bool; 3] {
+        self.tracks.get(bone).map_or([false; 3], |t| t.map(|track| track.is_some()))
+    }
+
+    /// Every bone's place relative to its parent at a fractional frame, before expressions: the animation's
+    /// value where it has a track, else what `rest` has.
+    pub fn pose(&self, rest: &[Local], animation: &Animation, frame: f32) -> Vec<Local> {
+        let value = |track: Option<usize>| track.and_then(|k| animation.value(k, frame));
+        rest.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let [t, rot, s] = self.tracks.get(i).copied().unwrap_or_default();
+                Local {
+                    translation: value(t).map_or(r.translation, |v| [v[0], v[1], v[2]]),
+                    rotation: match (value(rot), self.rotation_offsets.get(i).copied().flatten()) {
+                        (Some(q), Some(offset)) => crate::expr::quat_mul(q, offset),
+                        (Some(q), None) => q,
+                        (None, _) => r.rotation,
+                    },
+                    scale: value(s).map_or(r.scale, |v| [v[0], v[1], v[2]]),
+                }
+            })
+            .collect()
+    }
+
     /// Skinning matrices (posed world × inverse bind) at a fractional frame.
     pub fn skin(&self, skeleton: &Skeleton, animation: &Animation, frame: f32) -> Vec<Mat4> {
         self.skin_with(skeleton, animation, frame, crate::expr::Controls::new())
@@ -209,28 +235,8 @@ impl Binding {
         frame: f32,
         mut controls: crate::expr::Controls,
     ) -> Vec<Mat4> {
-        let rest: Vec<Local> = skeleton
-            .bones
-            .iter()
-            .map(|b| Local { translation: b.translation, rotation: b.rotation, scale: b.scale })
-            .collect();
-        let mut pose: Vec<Local> = rest
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let [t, rot, s] = self.tracks.get(i).copied().unwrap_or_default();
-                let value = |track: Option<usize>| track.and_then(|k| animation.value(k, frame));
-                Local {
-                    translation: value(t).map_or(r.translation, |v| [v[0], v[1], v[2]]),
-                    rotation: match (value(rot), self.rotation_offsets.get(i).copied().flatten()) {
-                        (Some(q), Some(offset)) => crate::expr::quat_mul(q, offset),
-                        (Some(q), None) => q,
-                        (None, _) => r.rotation,
-                    },
-                    scale: value(s).map_or(r.scale, |v| [v[0], v[1], v[2]]),
-                }
-            })
-            .collect();
+        let rest = rest_pose(skeleton);
+        let mut pose = self.pose(&rest, animation, frame);
         if !self.programs.is_empty() {
             for p in &self.programs {
                 p.run(&mut pose, &rest, &self.parents, animation, frame, &mut controls);
@@ -247,6 +253,72 @@ impl Binding {
         }
         world.iter().zip(&self.inverse_bind).map(|(w, ib)| math::mul(w, ib)).collect()
     }
+}
+
+/// The bones as the skeleton has them at rest.
+fn rest_pose(skeleton: &Skeleton) -> Vec<Local> {
+    skeleton.bones.iter().map(|b| Local { translation: b.translation, rotation: b.rotation, scale: b.scale }).collect()
+}
+
+/// The keys of every clip of `dict` on `skeleton`, for [`rage_formats::gltf::write_glb_clips`]: one key per
+/// frame of the clip's animation, for the bones the animation moves. Bones moved by expressions only (a face)
+/// are not among them.
+pub fn clip_keys(skeleton: &Skeleton, dict: &rage_formats::clip::ClipDictionary) -> Vec<rage_formats::gltf::ClipKeys> {
+    use rage_formats::gltf::{BoneKeys, ClipKeys};
+    let rest = rest_pose(skeleton);
+    let bindings: Vec<Binding> = dict.animations.iter().map(|a| Binding::new(skeleton, a)).collect();
+    let clips = dict.clips.iter().filter_map(|clip| {
+        let used: Vec<usize> = clip.parts.iter().map(|p| p.animation).filter(|a| *a < bindings.len()).collect();
+        let first = &dict.animations[*used.first()?];
+        // As many keys a second as the first animation has frames, over the whole clip.
+        let duration = clip.duration();
+        let rate = if first.duration > 0.0 { first.frames.saturating_sub(1) as f32 / first.duration } else { 30.0 };
+        let frames = ((duration * rate).round() as usize).min(1 << 20) + 1;
+        let times: Vec<f32> = (0..frames).map(|i| (i as f32 / rate.max(1e-3)).min(duration)).collect();
+        let poses: Vec<Vec<Local>> = times
+            .iter()
+            .filter_map(|time| {
+                let (_, part, at) = clip.part_at(*time)?;
+                let animation = dict.animations.get(part.animation)?;
+                Some(bindings[part.animation].pose(&rest, animation, animation.frame_at(at)))
+            })
+            .collect();
+        if poses.len() != frames {
+            return None;
+        }
+        let bones = (0..rest.len()).filter_map(|bone| {
+            let moved = used.iter().fold([false; 3], |all, a| {
+                let one = bindings[*a].animated(bone);
+                [all[0] || one[0], all[1] || one[1], all[2] || one[2]]
+            });
+            let of = |on: bool, pick: &dyn Fn(&Local) -> [f32; 3]| {
+                if on { poses.iter().map(|p| pick(&p[bone])).collect() } else { Vec::new() }
+            };
+            moved.contains(&true).then(|| BoneKeys {
+                bone,
+                translations: of(moved[0], &|l| l.translation),
+                rotations: if moved[1] { poses.iter().map(|p| p[bone].rotation).collect() } else { Vec::new() },
+                scales: of(moved[2], &|l| l.scale),
+            })
+        });
+        Some(ClipKeys { name: clip.name.clone(), times, bones: bones.collect() })
+    });
+    clips.collect()
+}
+
+/// A GTA VI clip dictionary as a `.glb`: the base skeleton its animations move the most bones of, and its
+/// clips as animations on it. Also the skeleton's file name.
+pub fn gta6_clips_glb(game_dir: &std::path::Path, vpath: &str) -> anyhow::Result<(Vec<u8>, String)> {
+    use anyhow::Context;
+    let dict = load_clips(game_dir, None, vpath)?;
+    let (on, skeleton) = crate::gta6_models::animation_skeleton(game_dir, vpath, &dict)
+        .context("no skeleton of the game has a bone these clips move")?;
+    let keys = clip_keys(&skeleton, &dict);
+    if keys.iter().all(|k| k.bones.is_empty()) {
+        anyhow::bail!("no clip moves a bone of {on}");
+    }
+    let name = vpath.rsplit('/').next().unwrap_or(vpath);
+    Ok((rage_formats::gltf::write_glb_clips(name, &skeleton, &keys), on))
 }
 
 /// Applies skinning to a vertex (position or direction with `w = 0`).
@@ -314,6 +386,34 @@ mod tests {
 
     fn bone(name: &str, tag: u16, parent: i16, translation: [f32; 3]) -> Bone {
         Bone { name: name.into(), tag, parent, translation, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] }
+    }
+
+    #[test]
+    fn a_clip_gives_a_key_per_frame_for_the_bones_it_moves() {
+        use rage_formats::clip::{Clip, ClipDictionary, ClipPart};
+        // Three frames in one second: the middle bone turns, the tip moves; the root has no track.
+        let track = |bone, format, track| BoneTrack { bone, format, track, ..Default::default() };
+        let turns = vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.6, 0.8], [0.0, 0.0, 1.0, 0.0]];
+        let moves = vec![[1.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0], [3.0, 0.0, 0.0, 0.0]];
+        let tracks = vec![track(11, 1, TRACK_BONE_ROTATION), track(12, 0, TRACK_BONE_TRANSLATION), track(99, 0, 0)];
+        let animation = Animation::from_frames(3, 1.0, tracks, vec![turns.clone(), moves, vec![[0.0; 4]; 3]]);
+        let part = ClipPart { animation: 0, start: 0.0, end: 1.0, rate: 1.0 };
+        let clip = |name: &str, parts| Clip { name: name.into(), parts, sequential: false };
+        let dict = ClipDictionary {
+            clips: vec![clip("wave", vec![part]), clip("empty", Vec::new())],
+            animations: vec![animation],
+        };
+        let keys = clip_keys(&chain(), &dict);
+        assert_eq!(keys.len(), 1, "a clip without an animation is left out");
+        assert_eq!((keys[0].name.as_str(), keys[0].times.as_slice()), ("wave", &[0.0, 0.5, 1.0][..]));
+        let [mid, tip] = keys[0].bones.as_slice() else { panic!("two bones move: {:?}", keys[0].bones) };
+        assert_eq!((mid.bone, mid.rotations.as_slice()), (1, turns.as_slice()));
+        assert!(mid.translations.is_empty() && mid.scales.is_empty());
+        assert_eq!(
+            (tip.bone, tip.translations.as_slice()),
+            (2, &[[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]][..])
+        );
+        assert!(tip.rotations.is_empty());
     }
 
     fn chain() -> Skeleton {

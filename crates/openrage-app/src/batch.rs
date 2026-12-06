@@ -52,6 +52,8 @@ pub enum Conversion {
     Textures(TextureFormat),
     Xml,
     Glb,
+    /// A clip dictionary as a `.glb` of a skeleton and animations.
+    ClipsGlb,
 }
 
 /// The kinds of files that have a converter.
@@ -60,6 +62,8 @@ pub enum Kind {
     Textures,
     Metadata,
     Model,
+    /// A GTA VI clip dictionary.
+    Clips,
 }
 
 /// Models the glTF export writes: drawables, fragments and drawable dictionaries of every game.
@@ -75,6 +79,8 @@ impl Kind {
             Some(Self::Metadata)
         } else if MODELS.iter().any(|ext| lower.ends_with(ext)) {
             Some(Self::Model)
+        } else if lower.ends_with(".#cd") || lower.ends_with(".#ad") {
+            Some(Self::Clips)
         } else {
             None
         }
@@ -109,6 +115,7 @@ impl Conversions {
             Kind::Textures => self.textures.map(Conversion::Textures),
             Kind::Metadata => self.meta_xml.then_some(Conversion::Xml),
             Kind::Model => self.models_glb.then_some(Conversion::Glb),
+            Kind::Clips => self.models_glb.then_some(Conversion::ClipsGlb),
         }
     }
 }

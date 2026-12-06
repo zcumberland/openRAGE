@@ -147,6 +147,8 @@ fn models_are_offered_as_gltf() {
     assert!(offers_models(&l, &item("prop.YDR", ItemKind::Resource)));
     assert!(offers_models(&l, &item("d", ItemKind::Dir)), "a folder may hold models");
     assert!(offers_models(&l, &item("e.rpf", ItemKind::Archive)));
+    assert!(offers_models(&l, &item("walk.#cd", ItemKind::Resource)), "GTA VI clips become animations");
+    assert!(!offers_models(&l, &item("walk.ycd", ItemKind::Resource)));
     assert!(!offers_models(&l, &item("a.ytd", ItemKind::Resource)));
     assert!(!offers_models(&l, &item("a.ybn", ItemKind::Resource)), "collisions are not exported as models");
     let removed = Item { mark: Some(Mark::Removed), ..item("adder.yft", ItemKind::Resource) };
