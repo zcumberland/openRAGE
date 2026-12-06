@@ -307,6 +307,17 @@ impl Gta4Archive {
         if !entries[0].is_dir() {
             return Err(self.corrupt("the first entry is not a folder"));
         }
+        // A folder's entries all come after it, so one pass gives every depth.
+        let mut depth = vec![0usize; count];
+        for (i, entry) in entries.iter().enumerate() {
+            let Gta4EntryKind::Dir { children } = &entry.kind else { continue };
+            if depth[i] > crate::MAX_FOLDER_DEPTH {
+                return Err(self.corrupt("folders nested too deep"));
+            }
+            for child in children.clone() {
+                depth[child] = depth[i] + 1;
+            }
+        }
         Ok(entries)
     }
 
