@@ -1,0 +1,157 @@
+// Toggles: CheckBox, ToggleRow.
+// Part of the component library (see README.md). All user-visible strings go through @tr().
+
+import { Theme } from "../theme.slint";
+
+// A check box with its label, which wraps onto more lines instead of running out of the window.
+// Same properties as the standard CheckBox (text, checked, enabled, toggled), so it replaces it one for one.
+export component CheckBox inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    min-height: max(20px, label.preferred-height);
+    // Without text only the box: lists put their own label beside it, which then gets the room.
+    horizontal-stretch: root.text != "" ? 1 : 0;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space) {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            fs.focus();
+            root.toggle();
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        VerticalLayout {
+            alignment: start;
+            padding-top: max(0px, (min(label.preferred-height, 20px) - 18px) / 2);
+            box := Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: Theme.radius-s;
+                background: !root.enabled ? Theme.pill
+                    : root.checked ? (ta.has-hover ? Theme.accent.brighter(0.08) : Theme.accent)
+                    : ta.has-hover ? Theme.pill-hover : Theme.pill;
+                border-width: root.checked && root.enabled ? 0 : 1px;
+                border-color: fs.has-focus ? Theme.accent : Theme.text-faint.with-alpha(0.6);
+                animate background { duration: Theme.motion-fast; }
+                if root.checked: Path {
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 12;
+                    viewbox-height: 12;
+                    stroke: root.enabled ? Theme.selection-text : Theme.text-faint;
+                    stroke-width: 2px;
+                    MoveTo { x: 2; y: 6.5; }
+                    LineTo { x: 5; y: 9.5; }
+                    LineTo { x: 10; y: 3; }
+                }
+            }
+        }
+        label := Text {
+            // Without text the box takes no more room than it needs (lists put a label beside it).
+            horizontal-stretch: root.text != "" ? 1 : 0;
+            text: root.text;
+            wrap: word-wrap;
+            // Beside the box, which sits at the top: a check box made taller
+            // than its text keeps both together.
+            vertical-alignment: top;
+            color: root.enabled ? Theme.text : Theme.text-faint;
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: -3px;
+        y: -2px;
+        width: box.width + 6px;
+        height: box.height + 6px;
+        border-radius: Theme.radius-s + 3px;
+        border-width: 2px;
+        border-color: Theme.accent.with-alpha(0.55);
+    }
+}
+
+// A switch as a row of a list: its name, a dot that is filled while it is on, and its key
+// (left out while empty). Rows where only one can be on work as a choice.
+export component ToggleRow inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    // A little room above, to start a new group.
+    in property <bool> gap-above;
+    callback clicked();
+    height: root.gap-above ? 36px : 28px;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 28px;
+        border-radius: Theme.radius;
+        background: root.on ? Theme.accent-subtle : ta.has-hover && root.enabled ? Theme.hover : transparent;
+        animate background { duration: Theme.motion-fast; }
+        HorizontalLayout {
+            padding-left: Theme.space-s;
+            padding-right: Theme.space-s;
+            spacing: Theme.space-s;
+            Rectangle {
+                width: 8px;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.on ? Theme.accent : transparent;
+                    border-width: root.on ? 0px : 1.5px;
+                    border-color: Theme.text-faint;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                vertical-alignment: center;
+                overflow: elide;
+                color: !root.enabled ? Theme.text-faint : root.on ? Theme.accent : Theme.text;
+                font-weight: root.on ? 600 : 400;
+            }
+            if root.key != "": Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: max(18px, key-text.preferred-width + 8px);
+                height: 18px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.border;
+                key-text := Text {
+                    text: root.key;
+                    font-size: Theme.font-small;
+                    color: Theme.text-faint;
+                }
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}

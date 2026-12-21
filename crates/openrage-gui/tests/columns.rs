@@ -1,7 +1,7 @@
 //! UI test with Slint's testing backend (no display needed): dragging a
 //! divider in the file list header resizes the column.
 
-slint::include_modules!();
+use openrage_ui::AppWindow;
 
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -11,6 +11,8 @@ use slint::{ComponentHandle, LogicalPosition};
 fn dragging_the_type_divider_widens_the_column() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().expect("the main window builds");
+    // Keep the queried header label independent of the host locale.
+    slint::select_bundled_translation("en").expect("English source language");
     ui.window().set_size(slint::LogicalSize::new(1400.0, 900.0));
     ui.show().expect("the window shows");
 

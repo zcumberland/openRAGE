@@ -3,6 +3,7 @@
 use crate::*;
 
 mod folder_diff;
+mod rdr2_names;
 mod result_list;
 
 pub(crate) fn start_index_update(ui: &AppWindow) {
@@ -16,6 +17,9 @@ pub(crate) fn start_index_update(ui: &AppWindow) {
     ui.set_index_progress(-1.0);
     std::thread::spawn(move || {
         let current = Arc::clone(&cancel);
+        if openrage_app::detect::game_of(&game_dir, &["rdr2"]) == Some(Game::Rdr2) {
+            prepare_rdr2(&game_dir, &cancel, &weak);
+        }
         let (result, stopped) = run_index_update(&game_dir, keys, &cancel, &weak);
         let text = match result {
             Ok(s) if stopped => format!("Index stopped: {} entries so far", s.entries),
@@ -38,6 +42,46 @@ pub(crate) fn start_index_update(ui: &AppWindow) {
             }
         });
     });
+}
+
+/// Collects RDR2's file names on first use, before the index reads the archives.
+fn prepare_rdr2(game_dir: &Path, cancel: &Arc<AtomicBool>, weak: &Weak<AppWindow>) {
+    let status = |text: String, progress: f32| {
+        if !cancel.load(Ordering::Relaxed) {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_index_status(text.into());
+                ui.set_index_progress(progress);
+            });
+        }
+    };
+    let collected = rdr2_names::collect_if_missing(game_dir, cancel, &status);
+    // Another game may have been opened meanwhile: its names must stay.
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    register_rdr2(game_dir);
+    if collected {
+        let dir = game_dir.to_path_buf();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            // What is shown was listed with hashes.
+            if with_app(|a| a.game_dir.as_ref() == Some(&dir)) {
+                rebuild_tree(&ui);
+                let shown = ui.get_address().to_string();
+                show_nearest(&ui, shown);
+            }
+        });
+    }
+}
+
+/// Lists `path` again, or the nearest folder above it that is still there (a
+/// folder listed under its hash has a name now).
+fn show_nearest(ui: &AppWindow, path: String) {
+    if path.is_empty() {
+        navigate(ui, "", false);
+        return;
+    }
+    let parent = path.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_owned());
+    navigate_or(ui, &path, false, |_| {}, move |ui, _| show_nearest(ui, parent));
 }
 
 type IndexRun = (PathBuf, Option<Arc<GtaVKeys>>, Arc<AtomicBool>);
@@ -91,6 +135,11 @@ fn update_index(
     let _updating = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
     let path = index_path(game_dir).ok_or_else(|| std::io::Error::other("no cache directory"))?;
     let mut index = Index::open(&path)?;
+    if openrage_app::detect::game_of(game_dir, &["rdr2"]) == Some(Game::Rdr2)
+        && let Some(stamp) = openrage_app::paths::rdr2_names(game_dir).and_then(|p| rdr2_names::names_stamp(&p))
+    {
+        index.set_names_stamp(&stamp)?;
+    }
     let mut last = Instant::now();
     let stats = index.update(game_dir, keys, cancel, &mut |p| {
         if last.elapsed() > Duration::from_millis(200) {
@@ -100,7 +149,7 @@ fn update_index(
     })?;
     *stopped = stats.cancelled;
     let due = stats.archives_indexed > 0 || !openrage_app::rpf9::knows_names();
-    if !*stopped && due && detect::is_gta6_dir(game_dir) {
+    if !*stopped && due && detect::game_of(game_dir, &["gta6"]) == Some(Game::Gta6) {
         // Names are a help, not needed.
         let _ = openrage_app::rpf9::learn_names(&mut index);
     }
@@ -154,8 +203,10 @@ pub(crate) fn search_then(
         return false;
     };
     let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let loading = loading::work(ui);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
+        let _loading = loading;
         let started = Instant::now();
         let found = index_path(&game_dir)
             .ok_or_else(|| "no cache directory".to_owned())

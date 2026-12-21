@@ -47,7 +47,8 @@ pub(crate) struct DupGame {
 
 /// The open game, for the duplicate entry.
 pub(crate) fn dup_game() -> DupGame {
-    let supported = game_dir().is_some_and(|d| !is_rdr2_dir(&d) && !detect::is_gta6_dir(&d));
+    let supported =
+        game_dir().is_some_and(|d| !matches!(detect::game_of(&d, &["rdr2", "gta6"]), Some(Game::Rdr2 | Game::Gta6)));
     DupGame { overlay: overlay_name(), supported }
 }
 
@@ -62,7 +63,8 @@ pub(crate) fn offered(game: DupGame, listing: &Listing, item: &Item) -> bool {
     }
     match listing.location {
         Location::Disk(_) => {
-            matches!(item.kind, ItemKind::File | ItemKind::Archive) && !browser::is_texture_pool(&listing.vpath)
+            matches!(item.kind, ItemKind::File | ItemKind::Resource | ItemKind::Archive)
+                && !browser::is_texture_pool(&listing.vpath)
         }
         Location::Archive(..) | Location::Gta4(..) => true,
         _ => false,
@@ -114,6 +116,7 @@ fn run_duplicate(ui: &AppWindow, vpath: &str, on_disk: bool, select: Option<Stri
     let current = with_app(|a| a.listing.as_ref().map(|l| l.vpath.clone())).unwrap_or_default();
     let folder = overlay_name();
     set_busy(ui, true, format!("Copying {} into the {folder} folder…", plan.copied()));
+    copy_notice::show(ui, install::first_copy(&game_dir, plan.copied(), install::Dest::Overlay).into_iter().collect());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let result = install::duplicate_to_overlay(&game_dir, plan.copied());

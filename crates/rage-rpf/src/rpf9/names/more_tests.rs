@@ -145,7 +145,12 @@ fn numbered_names_exist_only_for_the_grid_types() {
     assert_eq!(count(105, 0), 100);
     assert_eq!(count(6, 79), 80 * 300);
     assert_eq!(count(6, 80), 0);
-    assert_eq!(count(2, 0), 0);
+    assert_eq!(count(2, 80), 0);
+    assert_eq!(count(2, 0), 64 * 80);
+    assert_eq!(count(16, 79), 64 * 80);
+    assert_eq!(count(4, 100), 0);
+    assert_eq!(count(4, 0), 64 * 80 + 21 * 5);
+    assert_eq!(count(7, 0), 0);
     assert_eq!(GRID_PARTS, 512);
 }
 
@@ -185,4 +190,86 @@ fn candidate_paths_need_a_slash_or_a_known_extension_and_a_clean_form() {
         assert_eq!(candidate_path(bad).is_some(), allowed_space, "{bad:?}");
     }
     assert_eq!(candidate_path(&"a/".repeat(600)), None);
+}
+
+#[test]
+fn terrain_cells_are_named_like_the_engine_names_them() {
+    type Source<'a> = &'a dyn Fn(&mut dyn FnMut(&str));
+    let all = |f: Source| {
+        let mut v = Vec::new();
+        f(&mut |n| v.push(n.to_owned()));
+        v
+    };
+    let hd = all(&|t| terrain::model_names(0, false, t));
+    assert_eq!(hd.len(), 80 * 64);
+    assert_eq!((hd[0].as_str(), hd[63].as_str()), ("n01_e01_001_hd", "n01_e01_064_hd"));
+    assert!(hd.contains(&"n01_w14_017_hd".to_owned()) && hd.contains(&"n01_w40_001_hd".to_owned()));
+    let south = all(&|t| terrain::model_names(40, true, t));
+    assert_eq!(south[0], "s01_e01_001_slod_children");
+    assert!(all(&|t| terrain::model_names(80, true, t)).is_empty());
+    let textures = all(&|t| terrain::texture_names(1, t));
+    assert_eq!(textures.len(), 80 * (5 + 4 * 65));
+    for want in ["n02_e01_nm", "n02_e01_tint", "n02_e01_grass_mask", "n02_e01_slod_mb", "n02_e01_lod_064_ab"] {
+        assert!(textures.contains(&want.to_owned()), "{want}");
+    }
+}
+
+#[test]
+fn map_tiles_have_the_layers_and_the_ranges_that_exist() {
+    let mut tiles = Vec::new();
+    (0..24).for_each(|row| terrain::minimap_names(row, &mut |n| tiles.push(n.to_owned())));
+    assert_eq!(tiles.len(), 24 * 21 * 5);
+    for want in ["minimap_n13e07_3d01_water_std", "minimap_s11w14_3d01_reflections", "minimap_s08w08_3d01_routes_std"] {
+        assert!(tiles.contains(&want.to_owned()), "{want}");
+    }
+    assert!(!tiles.iter().any(|t| t.contains("n14") || t.contains("s12") || t.contains("e08") || t.contains("w15")));
+    terrain::minimap_names(24, &mut |_| panic!("no such row"));
+}
+
+#[test]
+fn a_terrain_model_names_its_cell() {
+    let cell = |n: &str| terrain::model_cell(n);
+    assert_eq!(cell("n01_e01_001_hd"), Some(("n01_e01".to_owned(), 1)));
+    assert_eq!(cell("levels/x/S09_W04_064_LOD.#dr"), Some(("s09_w04".to_owned(), 64)));
+    assert_eq!(cell("n10_e03_017_slod_children.#dd"), Some(("n10_e03".to_owned(), 17)));
+    for bad in
+        ["n01_e01_065_hd", "n01_e01_1_hd", "x01_e01_001_hd", "n01_e01_001", "n1_e01_001_hd", "n01_e01_slod_children"]
+    {
+        assert_eq!(cell(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_mount_manifest_gives_the_paths_of_the_files_it_lists() {
+    let content = b"\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<CDataFileMgr__ContentDef>\n <includedChangesets>\n  <Item>\n\
+        <loadPath>$(root)/changesets/ccs_demo_map.meta</loadPath>\n  </Item>\n </includedChangesets>\n\
+        </CDataFileMgr__ContentDef>";
+    assert_eq!(manifest_paths(content), ["changesets/ccs_demo_map.meta"]);
+    let change_set = b"<CDataFileMgr__ContentChangeSetDef><id>demo_map</id><fileList>\
+        <Item><filename> $(target)/levels/demo/Town_Merged.rpf </filename><fileType>RPF_FILE</fileType></Item>\
+        <Item><filename>$(common)\\movies\\intro.bk2</filename></Item>\
+        <Item><filename>platform:/levels/demo/props.ityp</filename></Item>\
+        <Item><filename>$(target)/levels/demo/Town_Merged.rpf</filename></Item>\
+        <Item><filename></filename></Item><Item><filename>$(a/b)/x.rpf</filename></Item>\
+        <Item><filename>cut off.rpf</fileList></CDataFileMgr__ContentChangeSetDef>";
+    assert_eq!(
+        manifest_paths(change_set),
+        ["levels/demo/Town_Merged.rpf", "movies/intro.bk2", "platform:/levels/demo/props.ityp"]
+    );
+    let setup = b"<SSetupData><deviceName>demo</deviceName><datFile>content.xml</datFile></SSetupData>";
+    assert_eq!(manifest_paths(setup), ["content.xml"]);
+    // Other files are not searched, whatever they hold.
+    assert!(manifest_paths(b"<Other><filename>levels/demo/town.rpf</filename></Other>").is_empty());
+    assert!(manifest_paths(b"\xff\x00binary").is_empty());
+}
+
+#[test]
+fn manifest_paths_name_entries_by_their_hashes() {
+    let mut names = Dictionary::default();
+    let manifest = b"<CDataFileMgr__ContentChangeSetDef><fileList><Item>\
+        <filename>$(target)/levels/demo/Town_Merged.rpf</filename></Item></fileList></CDataFileMgr__ContentChangeSetDef>";
+    manifest_paths(manifest).iter().for_each(|path| names.add(path));
+    let find = |name: &str, ty| names.find(hash64(name.as_bytes()), Some(hash32(name.as_bytes())), ty);
+    assert_eq!(find("levels/demo/town_merged", 0).as_deref(), Some("levels/demo/Town_Merged.rpf"));
+    assert_eq!(find("target/levels/demo/town_merged", 0), None, "the macro is no folder");
 }

@@ -83,7 +83,8 @@ fn load_materials(executable: &Path) -> Option<Materials> {
     let bytes = std::fs::read(executable).ok()?;
     let cipher = Cipher::from_exe(&bytes)?;
     // Names: path strings of the executable and of the metadata in the two
-    // archives that list most of the game's files.
+    // archives that list most of the game's files, and the paths in the
+    // mount manifests of the content packs.
     let mut names = rpf9_names::Dictionary::default();
     for candidate in rpf9_names::candidates(&bytes) {
         names.add(&candidate);
@@ -95,11 +96,25 @@ fn load_materials(executable: &Path) -> Option<Materials> {
         for archive in ["common.rpf", "data.rpf"].map(|name| executable.with_file_name(name)) {
             strings.extend(NativeArchive::strings(&archive, &nameless).unwrap_or_default());
         }
+        for archive in pack_archives(executable) {
+            strings.extend(NativeArchive::manifest_paths(&archive, &nameless).unwrap_or_default());
+        }
     };
     crate::in_own_threads(read);
     strings.iter().for_each(|text| names.add(text));
     let cipher = Arc::into_inner(nameless)?.cipher;
     Some(Materials { cipher, names })
+}
+
+/// The archives of the content packs next to the executable:
+/// `pack/<pack>/<name>.rpf`, sorted.
+fn pack_archives(executable: &Path) -> Vec<PathBuf> {
+    let files = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let is_archive = |path: &PathBuf| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rpf"));
+    let mut found: Vec<PathBuf> =
+        files(executable.with_file_name("pack")).flat_map(files).filter(|path| is_archive(path)).collect();
+    found.sort();
+    found
 }
 
 #[derive(Debug)]
@@ -119,6 +134,25 @@ fn u16_at(b: &[u8], at: usize) -> Option<usize> {
 }
 fn u32_at(b: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
+}
+
+/// The slot among `unnamed` (slot, long and short hash of the name) whose
+/// name hashes like `path` without its extension, with that extension in `paths`.
+fn slot_by_hash(
+    mut unnamed: impl Iterator<Item = (usize, Option<u64>, Option<u32>)>,
+    paths: &[String],
+    path: &str,
+) -> Option<usize> {
+    let (stem, ext) = path.rsplit_once('.')?;
+    let (hash, short) = (rpf9_names::hash64(stem.as_bytes()), rpf9_names::hash32(stem.as_bytes()));
+    let ext = format!(".{ext}");
+    unnamed
+        .find(|(slot, long, h32)| {
+            *long == Some(hash)
+                && h32.is_none_or(|h| h == short)
+                && paths.get(*slot).is_some_and(|p| p.to_ascii_lowercase().ends_with(&ext))
+        })
+        .map(|(slot, ..)| slot)
 }
 
 /// Where the pieces of a selector-9 header lie: the descriptor directory
@@ -382,13 +416,24 @@ impl NativeArchive {
     /// The slot with this path (case-insensitive).
     pub fn find(&self, path: &str) -> Option<usize> {
         let path = path.to_ascii_lowercase();
-        self.by_path.get(&path).copied().or_else(|| {
-            // Its name was learned since: the stand-in has the slot and the hash.
-            let (slot, rest) = path.strip_prefix(UNNAMED)?.strip_prefix('/')?.split_once('_')?;
-            let hash = u64::from_str_radix(rest.get(..16)?, 16).ok()?;
-            let slot: usize = slot.parse().ok()?;
-            self.catalog.entries.get(slot).filter(|e| e.slot == slot && e.name_hash64 == Some(hash)).map(|e| e.slot)
-        })
+        self.by_path
+            .get(&path)
+            .copied()
+            .or_else(|| {
+                // Its name was learned since: the stand-in has the slot and the hash.
+                let (slot, rest) = path.strip_prefix(UNNAMED)?.strip_prefix('/')?.split_once('_')?;
+                let hash = u64::from_str_radix(rest.get(..16)?, 16).ok()?;
+                let slot: usize = slot.parse().ok()?;
+                self.catalog.entries.get(slot).filter(|e| e.slot == slot && e.name_hash64 == Some(hash)).map(|e| e.slot)
+            })
+            .or_else(|| self.find_by_hash(&path))
+    }
+
+    /// An entry listed by its slot whose name is now known elsewhere (a list
+    /// saved when it was found): by the hash of that name.
+    fn find_by_hash(&self, path: &str) -> Option<usize> {
+        let unnamed = self.unnamed().map(|e| (e.slot, e.name_hash64, e.name_hash32));
+        slot_by_hash(unnamed, &self.paths, path)
     }
 
     /// The path-like strings in an archive's own files.
@@ -408,6 +453,21 @@ impl NativeArchive {
             .collect();
         found.par_sort_unstable();
         found.dedup();
+        Ok(found)
+    }
+
+    /// The paths in an archive's mount manifests (see
+    /// [`rpf9_names::manifest_paths`]): small files without a type.
+    fn manifest_paths(path: &Path, materials: &Arc<Materials>) -> Result<Vec<String>, String> {
+        let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let archive = Self::open(path, 0, size, Arc::clone(materials))?;
+        let mut found = Vec::new();
+        for e in archive.catalog.entries.iter().filter(|e| e.type_id == u8::MAX && e.size <= MANIFEST_MAX) {
+            let mut data = Vec::new();
+            if archive.copy_to(path, 0, e, &mut data).is_ok() {
+                found.extend(rpf9_names::manifest_paths(&data));
+            }
+        }
         Ok(found)
     }
 
@@ -484,6 +544,9 @@ const LEARN_MAX: u64 = 8 << 20;
 const KEPT: usize = 192;
 /// Larger members are not searched for names of others.
 const STRINGS_MAX: u64 = 64 << 20;
+
+/// Larger members are not read as mount manifests.
+const MANIFEST_MAX: u64 = 4 << 20;
 
 /// Clear bytes in front of a resource's chunks.
 const RESOURCE_PREFIX: u64 = 16;
@@ -663,6 +726,19 @@ mod tests {
         assert_eq!(listed_name(rpf9_names::hash64(b"clouds.xml"), Some(1), u8::MAX), None);
         assert_eq!(set_name_list(Vec::new()), 0);
         assert_eq!(name("clouds.xml", false), None);
+    }
+
+    #[test]
+    fn an_entry_listed_by_its_slot_is_found_by_the_hash_of_its_name() {
+        let stem = "am_e_light_slod_children";
+        let (long, short) = (rpf9_names::hash64(stem.as_bytes()), rpf9_names::hash32(stem.as_bytes()));
+        let paths = vec!["a.#dr".to_owned(), format!("entries/000001_{long:016x}.#dd")];
+        let unnamed = || [(1, Some(long), Some(short))].into_iter();
+        assert_eq!(slot_by_hash(unnamed(), &paths, "Am_E_Light_Slod_Children.#dd"), Some(1), "case ignored");
+        assert_eq!(slot_by_hash(unnamed(), &paths, "am_e_light_slod_children.#dr"), None, "another kind");
+        assert_eq!(slot_by_hash(unnamed(), &paths, "other.#dd"), None);
+        assert_eq!(slot_by_hash([(1, Some(long), Some(1))].into_iter(), &paths, "am_e_light_slod_children.#dd"), None);
+        assert_eq!(slot_by_hash(unnamed(), &paths, "no_extension"), None);
     }
 
     #[test]

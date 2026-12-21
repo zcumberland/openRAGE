@@ -220,3 +220,265 @@ fn texture_dictionaries_of_other_files_are_refused() {
         "unsupported drawable resource version 3"
     );
 }
+
+/// A shader binding the four layers of terrain, laid out as GTA V's are.
+fn terrain_shader() -> Shader {
+    let mut s = Shader::default();
+    for (k, p) in param::TERRAIN_LAYERS.into_iter().enumerate() {
+        s.add_sampler(p, format!("layer{k}"));
+    }
+    s.lay_terrain();
+    s
+}
+
+#[test]
+fn gta5_terrain_shows_its_four_layers_side_by_side() {
+    let s = terrain_shader();
+    let atlas = s.terrain().expect("terrain");
+    assert_eq!(terrain_atlas_layers(atlas), Some(["layer0", "layer1", "layer2", "layer3"]));
+    let mut three = Shader::default();
+    three.add_sampler(param::TERRAIN_LAYERS[0], "layer0".into());
+    three.lay_terrain();
+    assert_eq!(three.terrain(), None);
+}
+
+#[test]
+fn legacy_gta5_terrain_is_known_by_the_names_of_its_samplers() {
+    // As `terrain_cb_w_4lyr_lod` binds them: colours and normals of each layer, then the mask.
+    let mut s = Shader::default();
+    for (k, p) in param::TERRAIN_LAYER_SAMPLERS.into_iter().enumerate() {
+        s.add_sampler(p, format!("cs_rsl_aa_dirttrack{k}"));
+        s.add_sampler(rage_core::hash::joaat(&format!("BumpSampler_layer{k}")), format!("cs_rsl_aa_dirttrack{k}_n"));
+    }
+    s.add_sampler(param::LOOKUP_SAMPLER, "cs_rsn_sl_cellmask".into());
+    s.lay_terrain();
+    let layers: Vec<String> = (0..4).map(|k| format!("cs_rsl_aa_dirttrack{k}")).collect();
+    let layers: [&str; 4] = std::array::from_fn(|k| layers[k].as_str());
+    assert_eq!(s.terrain().and_then(terrain_atlas_layers), Some(layers));
+    assert_eq!(s.terrain_mask(), Some("cs_rsn_sl_cellmask"));
+    assert_eq!(s.base_texture(), Some("cs_rsl_aa_dirttrack0"), "its first layer, though named like dirt");
+}
+
+#[test]
+fn gta5_terrain_mixes_its_layers_by_blue_within_pairs_and_green_between_them() {
+    let mesh = |colour: [f32; 4]| Mesh { positions: vec![[0.0; 3]], layer_weights: vec![colour], ..Default::default() };
+    let mut d = Drawable { shaders: vec![terrain_shader()], ..Default::default() };
+    d.meshes = vec![
+        mesh([1.0, 0.0, 0.0, 1.0]),
+        mesh([1.0, 0.0, 1.0, 1.0]),
+        mesh([0.0, 1.0, 0.0, 0.0]),
+        mesh([0.0, 0.5, 0.5, 0.0]),
+    ];
+    let mut rdr2 = d.clone();
+    mix_terrain_layers(&mut d, Gen::Enhanced);
+    let weights: Vec<[f32; 4]> = d.meshes.iter().map(|m| m.layer_weights[0]).collect();
+    assert_eq!(weights, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.25, 0.25, 0.25, 0.25]]);
+    // RDR2's second colour means something else; so does that of other meshes.
+    mix_terrain_layers(&mut rdr2, Gen::Rdr2);
+    assert!(rdr2.meshes.iter().all(|m| m.layer_weights.is_empty()));
+    let mut other = Drawable { shaders: vec![Shader::default()], meshes: vec![mesh([1.0; 4])], ..Default::default() };
+    mix_terrain_layers(&mut other, Gen::Legacy);
+    assert!(other.meshes[0].layer_weights.is_empty());
+}
+
+#[test]
+fn gta5_terrain_with_a_mask_keeps_what_the_vertices_say_and_the_mask_mixes_where_they_let_it() {
+    let mut shader = terrain_shader();
+    shader.add_sampler(param::LOOKUP_TEX, "mask".into());
+    assert_eq!(shader.terrain_mask(), Some("mask"));
+    assert_eq!(terrain_shader().terrain_mask(), None);
+    let coloured = Mesh {
+        positions: vec![[0.0; 3]],
+        colors: vec![[1.0, 1.0, 1.0, 0.25]],
+        layer_weights: vec![[0.0, 0.5, 1.0, 0.0]],
+        ..Default::default()
+    };
+    // `…_cm` shaders: no second colour, the mask alone.
+    let bare = Mesh { positions: vec![[0.0; 3]], ..Default::default() };
+    let mut d = Drawable { shaders: vec![shader], meshes: vec![coloured, bare], ..Default::default() };
+    mix_terrain_layers(&mut d, Gen::Enhanced);
+    assert_eq!(d.meshes[0].layer_blend, [[1.0, 0.5, 0.25]]);
+    assert_eq!(d.meshes[0].layer_weights, [layer_weights(1.0, 0.5)]);
+    assert_eq!(d.meshes[1].layer_blend, [[0.0, 0.0, 0.0]]);
+    assert_eq!(d.meshes[1].layer_weights, [[1.0, 0.0, 0.0, 0.0]]);
+    // A quarter the vertex's own blue and green, the rest the mask's.
+    let mask = [0.0, 1.0, 0.0, 1.0];
+    assert_eq!(masked_layer_weights([1.0, 0.5, 0.25], mask), layer_weights(0.25, 0.875));
+    assert_eq!(masked_layer_weights([0.0, 0.0, 0.0], mask), [0.0, 0.0, 1.0, 0.0]);
+}
+
+/// RDR2's terrain (`terrain_uber_4lyr…`) as it is read: its mask, four
+/// layers, and the picture of its sector that tints them.
+fn rdr2_terrain_shader() -> Shader {
+    let mut s = Shader::default();
+    s.add_sampler(param::LOOKUP_TEX, "l_09_c".into());
+    for (k, p) in param::TERRAIN_LAYERS.into_iter().enumerate() {
+        s.add_sampler(p, format!("layer{k}_abte"));
+    }
+    s.add_sampler(param::TERRAIN_TINT, "l_09_t".into());
+    s.lay_ground();
+    s.lay_terrain();
+    s
+}
+
+#[test]
+fn rdr2_terrain_tints_its_four_layers_with_the_picture_of_its_sector() {
+    let s = rdr2_terrain_shader();
+    let layers = s.terrain().and_then(terrain_atlas_layers);
+    assert_eq!(layers, Some(["layer0_abte", "layer1_abte", "layer2_abte", "layer3_abte"]));
+    assert_eq!((s.base_texture(), s.terrain_tint()), (Some("l_09_t"), Some("l_09_t")));
+    assert_eq!(s.terrain_mask(), Some("l_09_c"));
+    // GTA V's terrain has no such picture.
+    assert_eq!(terrain_shader().terrain_tint(), None);
+}
+
+#[test]
+fn rdr2_terrain_is_mixed_by_its_mask_not_by_its_vertices() {
+    let mesh = Mesh { positions: vec![[0.0; 3]; 2], layer_weights: vec![[0.3; 4]; 2], ..Default::default() };
+    let mut d = Drawable { shaders: vec![rdr2_terrain_shader()], meshes: vec![mesh], ..Default::default() };
+    mix_terrain_layers(&mut d, Gen::Rdr2);
+    assert!(d.meshes[0].layer_weights.is_empty() && d.meshes[0].layer_blend.is_empty());
+}
+
+#[test]
+fn rdr2_masks_lay_red_green_and_blue_layers_over_the_first_in_turn() {
+    assert_eq!(lookup_layer_weights([0.0, 0.0, 0.0, 1.0]), [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(lookup_layer_weights([1.0, 0.0, 0.0, 1.0]), [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(lookup_layer_weights([1.0, 1.0, 0.0, 1.0]), [0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(lookup_layer_weights([0.5, 0.5, 1.0, 0.0]), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lookup_layer_weights([0.5, 0.5, 0.5, 1.0]), [0.125, 0.125, 0.25, 0.5]);
+    // Beyond the range, as at its ends; the weights always add up to one.
+    let w = lookup_layer_weights([2.0, -1.0, 0.25, 1.0]);
+    assert_eq!(w, [0.0, 0.75, 0.0, 0.25]);
+}
+
+#[test]
+fn gta5_detail_maps_are_fine_bumps_not_colours_of_the_ground() {
+    let mut s = Shader::default();
+    s.add_sampler(0x8dc1_631c, "ENV_NOISE_CONCRETE".into());
+    s.add_sampler(param::DIFFUSE_TEX, "road".into());
+    s.lay_ground();
+    assert_eq!(s.ground_texture(), None);
+}
+
+#[test]
+fn gta5_distant_tree_cards_are_spread_from_their_middle_into_two_crossed_upright_cards() {
+    let corners = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut mesh = Mesh {
+        positions: vec![[10.0, 20.0, 5.0]; 4],
+        normals: vec![[0.0, -1.0, 0.0]; 4],
+        uvs: corners.to_vec(),
+        colors: vec![[1.0; 4]; 4],
+        indices: vec![0, 1, 2, 2, 3, 0],
+        ..Mesh::default()
+    };
+    assert!(cross_tree_cards(&mut mesh, [4.0, 6.0]));
+    assert_eq!(mesh.positions.len(), 8);
+    assert_eq!(mesh.uvs.len(), 8);
+    assert_eq!(mesh.colors.len(), 8);
+    assert_eq!(mesh.indices, [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]);
+    // The bottom left corner (v = 1), along x, then along y; the top right one above.
+    assert_eq!(mesh.positions[0], [8.0, 20.0, 2.0]);
+    assert_eq!(mesh.positions[2], [12.0, 20.0, 8.0]);
+    assert_eq!(mesh.positions[4], [10.0, 18.0, 2.0]);
+    assert!(mesh.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+    // Cards drawn as they are stay.
+    let before = mesh.positions.clone();
+    assert!(!cross_tree_cards(&mut mesh, [4.0, 6.0]));
+    assert_eq!(mesh.positions, before);
+}
+
+#[test]
+fn terrain_of_gta6_is_not_tinted_by_what_it_binds_as_tint() {
+    // Its first layer is its base colour; the tint is another picture.
+    let mut s = Shader::default();
+    s.add_sampler(param::DIFFUSE_TEX, "layer0".into());
+    s.add_sampler(param::LOOKUP_TEX, "lookup".into());
+    s.add_sampler(param::TERRAIN_TINT, "cell_tint".into());
+    s.add_sampler(param::TERRAIN_ATLAS, terrain_atlas_name(["layer0", "layer1", "layer2", "layer3"]));
+    assert!(s.terrain().is_some() && s.terrain_mask().is_some());
+    assert_eq!(s.terrain_tint(), None);
+    assert!(rdr2_terrain_shader().terrain_tint().is_some());
+}
+
+/// Both GTA Vs' file of a shader with numbers: a texture and `DirtDecalMask`, if it has one.
+fn decal_shader(layout_gen: Gen, name: &str, mask: Option<[f32; 3]>) -> Shader {
+    let name = rage_core::hash::joaat(name);
+    let mut m = Mem::new();
+    let picture = texture(&mut m, "shadows_ao");
+    let numbers = m.alloc(0x40);
+    let s = if layout_gen == Gen::Legacy {
+        m.f32s(numbers, &mask.unwrap_or_default());
+        // Another number before it: those have their data between the parameters and the names.
+        let mut params = vec![(0, Some(picture), param::DIFFUSE_SAMPLER), (1, Some(numbers), 5)];
+        params.extend(mask.map(|_| (1, Some(numbers), param::DIRT_DECAL_MASK)));
+        legacy_shader(&mut m, name, &params)
+    } else {
+        // In the second buffer, 20 bytes in.
+        m.f32s(numbers + 20, &mask.unwrap_or_default());
+        let at = 3 | 1 << 2 | 20 << 8 | 12 << 20;
+        let mut params = vec![(5, 3 | 4 << 20), (param::DIFFUSE_TEX, 0)];
+        params.extend(mask.map(|_| (param::DIRT_DECAL_MASK, at)));
+        let s = sga_shader(&mut m, name, &[picture], 1, &params);
+        let buffers = m.alloc(16);
+        m.ptr(buffers + 8, numbers);
+        m.ptr(s + 0x08, buffers);
+        s
+    };
+    let g = group(&mut m, &[s]);
+    m.ptr(SYS + 0x10, g);
+    let drawable = match layout_gen {
+        Gen::Legacy => parse_ydr(&m.res(VERSION_YDR_LEGACY)),
+        Gen::Enhanced => parse_ydr(&m.res(VERSION_YDR_ENHANCED)),
+        Gen::Rdr2 => parse_ydr_rdr2(&m.res(VERSION_YDR_ENHANCED)),
+    };
+    drawable.unwrap().shaders.remove(0)
+}
+
+#[test]
+fn the_dirt_of_both_gta5s_says_which_channel_of_its_picture_is_its_shape() {
+    for layout_gen in [Gen::Legacy, Gen::Enhanced] {
+        for mask in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.25, 0.25]] {
+            let dirt = decal_shader(layout_gen, "decal_dirt", Some(mask));
+            assert_eq!(dirt.decal, Some(MaskDecal::Dirt(mask)), "{layout_gen:?}");
+            assert_eq!(dirt.base_texture(), Some("shadows_ao"), "where its shape is");
+        }
+        let odd = decal_shader(layout_gen, "decal_dirt", Some([f32::NAN, -1.0, 7.0]));
+        assert_eq!(odd.decal, Some(MaskDecal::Dirt([0.0, 0.0, 1.0])), "{layout_gen:?}");
+        let without = decal_shader(layout_gen, "decal_dirt", None);
+        assert_eq!(without.decal, Some(MaskDecal::Dirt([1.0, 0.0, 0.0])), "{layout_gen:?}");
+    }
+}
+
+#[test]
+fn gta5s_decals_of_gloss_and_far_shadows_are_no_colours_either() {
+    for layout_gen in [Gen::Legacy, Gen::Enhanced] {
+        let gloss = decal_shader(layout_gen, "decal_spec_only", None);
+        assert_eq!((gloss.decal, gloss.base_texture()), (Some(MaskDecal::Gloss), None));
+        assert!(gloss.only_changes_light());
+        let shadow = decal_shader(layout_gen, "decal_shadow_only", None);
+        assert_eq!((shadow.decal, shadow.base_texture()), (Some(MaskDecal::FarShadow), Some("shadows_ao")));
+        assert!(!shadow.only_changes_light());
+        let paint = decal_shader(layout_gen, "decal", Some([1.0, 0.0, 0.0]));
+        assert_eq!((paint.decal, paint.base_texture()), (None, Some("shadows_ao")), "told by the shader");
+    }
+}
+
+#[test]
+fn rdr2s_shaders_of_the_same_names_keep_their_colours() {
+    for name in ["decal_dirt", "decal_spec_only", "decal_shadow_only"] {
+        let shader = decal_shader(Gen::Rdr2, name, Some([1.0, 0.0, 0.0]));
+        assert_eq!((shader.decal, shader.base_texture()), (None, Some("shadows_ao")), "{name}");
+        assert!(!shader.only_changes_light());
+    }
+}
+
+#[test]
+fn dirt_is_as_opaque_as_the_channels_its_mask_names() {
+    let opacity = MaskDecal::dirt_opacity;
+    let picture = [0.5, 0.25, 1.0];
+    assert_eq!(opacity([1.0, 0.0, 0.0], picture), 0.5);
+    assert_eq!(opacity([0.0, 1.0, 0.0], picture), 0.25);
+    assert_eq!(opacity([0.5, 0.0, 0.0], picture), 0.25, "fainter");
+    assert_eq!(opacity([1.0, 0.0, 1.0], picture), 1.0, "no more than wholly");
+}

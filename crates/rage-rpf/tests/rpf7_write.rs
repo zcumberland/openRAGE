@@ -26,7 +26,7 @@ fn error_text(r: Result<impl Sized, RpfError>) -> String {
 }
 
 #[test]
-fn nested_archives_are_stored_and_other_files_are_deflated_when_that_is_smaller() {
+fn archives_sounds_and_videos_are_stored_and_other_files_are_deflated_when_that_is_smaller() {
     let RawEntry::Binary { compressed, data, size, encrypted } = file_entry("a.txt", b"abc".repeat(200)).unwrap()
     else {
         panic!()
@@ -35,8 +35,12 @@ fn nested_archives_are_stored_and_other_files_are_deflated_when_that_is_smaller(
     let RawEntry::Binary { compressed, data, .. } = file_entry("tiny.txt", b"ab".to_vec()).unwrap() else { panic!() };
     assert!(!compressed, "a file that does not shrink stays as it is");
     assert_eq!(data, b"ab");
-    let RawEntry::Binary { compressed, data, .. } = file_entry("N.RPF", b"abc".repeat(200)).unwrap() else { panic!() };
-    assert!(!compressed && data.len() == 600, "nested archives are never compressed");
+    for name in ["N.RPF", "sfx/boar_near.awc", "movies/Intro.BIK"] {
+        let RawEntry::Binary { compressed, data, size, .. } = file_entry(name, b"abc".repeat(200)).unwrap() else {
+            panic!()
+        };
+        assert!(!compressed && data.len() == 600 && size == 600, "{name} is never compressed");
+    }
 }
 
 #[test]
@@ -380,4 +384,19 @@ fn a_large_resource_added_by_the_editor_keeps_its_size() {
     let rpf = reload(&path);
     let id = rpf.find_child(Rpf7::ROOT, "big.ydr").unwrap();
     assert_eq!(rpf.entry(id).size(), 0x0100_0010);
+}
+
+#[test]
+fn empty_directories_are_kept_and_removed_with_their_parent() {
+    let s = Scratch::new();
+    let mut w = ArchiveWriter::new();
+    w.add_dir("stream\\empty/");
+    w.add_dir("other");
+    w.add_file("stream/a.txt", b"a".to_vec()).unwrap();
+    assert_eq!(w.remove("other"), 0, "only files are counted");
+    let rpf = reopen(&s, &w.build().unwrap());
+    let stream = rpf.find_child(0, "stream").expect("stream");
+    let empty = rpf.find_child(stream, "empty").expect("the empty folder is stored");
+    assert!(matches!(rpf.entry(empty).kind, EntryKind::Directory { .. }));
+    assert!(rpf.find_child(0, "other").is_none());
 }

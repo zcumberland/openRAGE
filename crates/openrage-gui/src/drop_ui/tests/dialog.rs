@@ -67,11 +67,18 @@ fn copying_into_the_game_folder_can_be_undone_as_one_step() {
             && game_file(&s, "pack/b.txt").is_some()
             && game_file(&s, "readme.txt").as_deref() == Some("changed")
     });
-    assert_eq!(newest_change(&s).as_deref(), Some("Copied 1 file and 1 folder (3 files) to the game folder"));
+    // The journal is written after the files: wait for it, as for the files.
+    wait_until("the journal", || {
+        newest_change(&s).as_deref() == Some("Copied 1 file and 1 folder (3 files) to the game folder")
+    });
     ui.invoke_undo();
-    wait_until("undo", || game_file(&s, "readme.txt").as_deref() == Some("loose"));
-    assert!(game_file(&s, "pack/a.txt").is_none() && game_file(&s, "pack/b.txt").is_none());
-    assert_eq!(newest_change(&s), None, "one undo took the whole drop out");
+    // Undo puts back the changed file and takes out the new ones one after another, in the background.
+    wait_until("undo", || {
+        game_file(&s, "readme.txt").as_deref() == Some("loose")
+            && game_file(&s, "pack/a.txt").is_none()
+            && game_file(&s, "pack/b.txt").is_none()
+    });
+    wait_until("one undo taking the whole drop out", || newest_change(&s).is_none());
 }
 
 #[test]
@@ -166,4 +173,13 @@ fn places_that_are_not_folders_or_empty_drops_say_why() {
     install_app(None);
     drop_on(&ui, &outside(&s, &[("a.txt", "a")]));
     assert_eq!(ui.get_status(), "Open a game first.");
+}
+
+#[test]
+fn a_dropped_package_is_installed_not_copied() {
+    let s = game_folder();
+    let ui = window_at(&s, "");
+    drop_on(&ui, &outside(&s, &[("mod.oiv", "not really a package")]));
+    assert!(!ui.get_drop_visible());
+    assert!(with_app(|a| a.pending_drop.is_none()));
 }

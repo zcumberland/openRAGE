@@ -347,24 +347,65 @@ pub fn is_paint(hash: u32) -> bool {
 }
 
 /// Shaders whose base texture keeps other data than opacity in its alpha
-/// channel (GTA IV's skin shaders), so the texture is drawn opaque.
+/// channel (GTA IV's skin shaders), so the texture is drawn opaque. Vehicle
+/// paint is opaque too: its textures' alpha is a wear or dirt mask, and a
+/// see-through one would cut holes into the body.
 pub fn alpha_is_not_opacity(hash: u32) -> bool {
     static OPAQUE: OnceLock<[u32; 2]> = OnceLock::new();
-    OPAQUE.get_or_init(|| [joaat("gta_ped_skin"), joaat("gta_ped_skin_blendshape")]).contains(&hash)
+    is_paint(hash) || OPAQUE.get_or_init(|| [joaat("gta_ped_skin"), joaat("gta_ped_skin_blendshape")]).contains(&hash)
 }
 
 /// Shaders of what lies on other things and is blended over them (road
-/// markings, dirt, tracks): those named so, and RDR2's, whose names are not
-/// known.
+/// markings, dirt, tracks): those named so, and RDR2's and GTA VI's, whose
+/// names are not known.
 pub fn is_decal(hash: u32) -> bool {
-    const RDR2: [u32; 3] = [0xe0b4_c573, 0xd41d_dcc3, 0xec8e_6107];
-    RDR2.contains(&hash) || crate::names::value(hash).contains("decal")
+    const UNNAMED: [u32; 7] = [
+        // RDR2's, and GTA VI's too.
+        0xe0b4_c573,
+        0xd41d_dcc3,
+        0xec8e_6107,
+        // GTA VI's dust, rust and dirt over the ground: colour pictures whose alpha is the shape.
+        0x7074_6df0,
+        0x42c6_4b5e,
+        0x0b3c_a885,
+        0x5ee4_53cc,
+    ];
+    UNNAMED.contains(&hash) || crate::names::value(hash).contains("decal")
+}
+
+/// Vehicle glass (windows, lights' covers inside): drawn see-through, over
+/// what lies behind it, like decals.
+pub fn is_vehicle_glass(hash: u32) -> bool {
+    name(hash).is_some_and(|n| n.starts_with("vehicle_vehglass"))
+}
+
+/// RDR2's decal of wet mud in wheel tracks: its colour texture is white,
+/// only its alpha says where the ground is wet (and darker). GTA VI uses the
+/// same shader for coloured dirt, which is not wetness.
+pub fn is_wetness(hash: u32) -> bool {
+    hash == 0xec8e_6107
 }
 
 /// Shaders that draw nothing of their own: RDR2's meshes that only cast
 /// shadows.
 pub fn is_unseen(hash: u32) -> bool {
     hash == 0xe5d7_af85
+}
+
+/// GTA V's shaders that only change how the surface they lie on takes the
+/// light: `decal_normal_only` bends its normals (rivets, seams, cracks),
+/// `mirror_decal` lays a reflection over it (polished floors, puddles).
+/// Nothing of them shows where neither is drawn. Their `DiffuseSampler` is
+/// needed only for its alpha and mostly holds a normal map, or any other picture.
+pub fn only_changes_light(hash: u32) -> bool {
+    static NAMES: OnceLock<[u32; 2]> = OnceLock::new();
+    NAMES.get_or_init(|| ["decal_normal_only", "mirror_decal"].map(joaat)).contains(&hash)
+}
+
+/// `glass_displacement`: glass that shifts what is seen through it.
+pub(crate) fn is_displacement(hash: u32) -> bool {
+    static DISPLACEMENT: OnceLock<u32> = OnceLock::new();
+    *DISPLACEMENT.get_or_init(|| joaat("glass_displacement")) == hash
 }
 
 #[cfg(test)]
@@ -374,7 +415,25 @@ mod tests {
     #[test]
     fn decals_are_known_by_their_name_or_as_those_of_rdr2() {
         assert!(is_decal(0xec8e_6107) && !is_decal(joaat("default")));
+        assert!(is_decal(0x7074_6df0) && is_decal(0x5ee4_53cc), "GTA VI's ground dirt");
         assert!(is_unseen(0xe5d7_af85) && !is_unseen(joaat("default")));
+        assert!(is_vehicle_glass(joaat("vehicle_vehglass")) && is_vehicle_glass(joaat("vehicle_vehglass_inner")));
+        assert!(!is_vehicle_glass(joaat("vehicle_paint1")));
+        assert!(is_wetness(0xec8e_6107) && is_decal(0xec8e_6107) && !is_wetness(0xe0b4_c573));
+    }
+
+    #[test]
+    fn shaders_that_only_change_the_light_are_known() {
+        for name in ["decal_normal_only", "mirror_decal"] {
+            assert!(only_changes_light(joaat(name)), "{name}");
+        }
+        // A frosted pane is there itself, only its picture is no colour.
+        assert!(is_displacement(joaat("glass_displacement")));
+        let others = ["decal", "normal_decal", "decal_dirt", "mirror_default", "glass", "emissive", "terrain_cb_4lyr"];
+        for name in others.into_iter().chain(["glass_displacement"]) {
+            assert!(!only_changes_light(joaat(name)), "{name}");
+        }
+        assert!(others.iter().all(|n| !is_displacement(joaat(n))));
     }
 
     #[test]
@@ -444,5 +503,8 @@ mod tests {
         assert!(alpha_is_not_opacity(joaat("gta_ped_skin")));
         assert!(alpha_is_not_opacity(joaat("gta_ped_skin_blendshape")));
         assert!(!alpha_is_not_opacity(joaat("gta_ped")));
+        // Paint is opaque, whatever its texture's alpha holds.
+        assert!(alpha_is_not_opacity(joaat("vehicle_paint6_enveff")));
+        assert!(!alpha_is_not_opacity(joaat("vehicle_decal")));
     }
 }

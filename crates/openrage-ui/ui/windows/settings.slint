@@ -1,0 +1,1125 @@
+// The SettingsWindow and what only it uses.
+// All user-visible strings go through @tr() so the UI can be translated.
+
+import { ComboBox, ScrollView, Palette } from "std-widgets.slint";
+import { AccentButton, Button, CheckBox, LineEdit, PillTabs } from "../widgets.slint";
+import { Theme } from "../theme.slint";
+import { GameRow, PluginRow } from "../types.slint";
+import { TourNames, TourOverlay, TourRow, TourStep } from "../components/tour.slint";
+
+// A group of settings: a card with an icon, a title, optionally one line on
+// what the group is about, and its rows below.
+component SettingsGroup inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> description;
+    background: Theme.card;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.card-outline;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.title;
+    VerticalLayout {
+        padding: Theme.space-l;
+        spacing: Theme.space-l;
+        HorizontalLayout {
+            spacing: Theme.space-m;
+            if root.icon.width > 0: Rectangle {
+                width: 36px;
+                height: 36px;
+                y: 0;
+                border-radius: Theme.radius-m;
+                background: Theme.accent-subtle;
+                Image {
+                    width: 18px;
+                    height: 18px;
+                    source: root.icon;
+                    colorize: Theme.accent;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    font-size: Theme.font-title;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                if root.description != "": Text {
+                    text: root.description;
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        @children
+    }
+}
+
+// One setting in a group: its name in a fixed column, the choices beside it.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: Theme.space-m;
+    Text {
+        width: 140px;
+        text: root.label;
+        vertical-alignment: center;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    @children
+}
+
+// A choice shown as a card: a picture of what it looks like over its name.
+// The chosen card is outlined in the accent colour.
+component ChoiceCard inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <length> preview-height: 56px;
+    callback clicked();
+    width: 128px;
+    border-radius: Theme.radius-m;
+    border-width: root.selected || focus.has-focus ? 2px : 1px;
+    border-color: root.selected || focus.has-focus ? Theme.accent : touch.has-hover ? Theme.text-faint : Theme.border;
+    background: root.selected ? Theme.accent-subtle : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.motion-fast; }
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    focus := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.clicked();
+        }
+    }
+    VerticalLayout {
+        padding: Theme.space-s;
+        spacing: Theme.space-s;
+        Rectangle {
+            height: root.preview-height;
+            @children
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: Theme.space-xs;
+            if root.selected: Image {
+                width: 12px;
+                height: 12px;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("../icons/menu/check.svg");
+                colorize: Theme.accent;
+            }
+            Text {
+                text: root.label;
+                font-weight: root.selected ? 600 : 400;
+                color: root.selected ? Theme.text : Theme.text-muted;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// A miniature window in the light or the dark theme, for the theme cards.
+component ThemePreview inherits Rectangle {
+    in property <bool> dark;
+    property <color> ink: root.dark ? #ffffff48 : #00000038;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.dark ? #ffffff20 : #00000020;
+    background: root.dark ? #1f1f1f : #f7f7f7;
+    clip: true;
+    // Title bar
+    Rectangle {
+        y: 0;
+        height: 10px;
+        background: root.dark ? #2d2d2d : #e4e4e4;
+    }
+    // Side panel
+    Rectangle {
+        x: 0;
+        y: 10px;
+        width: parent.width * 0.3;
+        height: parent.height - 10px;
+        background: root.dark ? #272727 : #ececec;
+    }
+    for line[i] in [0.5, 0.38, 0.44]: Rectangle {
+        x: parent.width * 0.38;
+        y: 17px + i * 9px;
+        width: parent.width * line;
+        height: 4px;
+        border-radius: 2px;
+        background: root.ink;
+    }
+    // A button in the accent colour
+    Rectangle {
+        x: parent.width - self.width - 8px;
+        y: parent.height - self.height - 6px;
+        width: parent.width * 0.26;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.accent;
+    }
+}
+
+// A round colour to pick as the accent, ringed when it is the one in use.
+component Swatch inherits Rectangle {
+    in property <color> colour;
+    in property <bool> selected;
+    in property <string> label;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    border-radius: self.width / 2;
+    border-width: 2px;
+    border-color: root.selected ? Theme.text : touch.has-hover ? Theme.text-faint : transparent;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: self.width / 2;
+        background: root.colour;
+        if root.selected: Image {
+            width: 14px;
+            height: 14px;
+            source: @image-url("../icons/menu/check.svg");
+            colorize: (root.colour.red * 299 + root.colour.green * 587 + root.colour.blue * 114) / 1000 > 150 ? #1a1206 : #ffffff;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.label != "": Tooltip {
+        text: @markdown("\{root.label}");
+    }
+}
+
+// The settings, in a window of their own. It shows the main window's settings and hands every change to it.
+export component SettingsWindow inherits Window {
+    title: @tr("Settings — OpenRAGE");
+    icon: @image-url("../logo.svg");
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 560px;
+    min-height: 360px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    callback accent-chosen(int, color);
+    in-out property <string> accent-hex;
+    in property <bool> ask-game;
+    callback ask-game-changed(bool);
+    pure callback color-hex(color) -> string;
+    in property <[GameRow]> games;
+    in property <int> group-by;
+    callback group-by-chosen(int);
+    in property <bool> gta6-names-busy;
+    callback gta6-names-choose();
+    callback gta6-names-download();
+    in property <string> gta6-names-notice;
+    callback gta6-names-remove();
+    in property <bool> gta6-names-set;
+    in property <string> gta6-names-text;
+    in-out property <bool> history-in-window;
+    callback history-window-changed(bool);
+    callback icon-style-chosen(bool);
+    // No animations (saved as `reduce_motion`); what is on shows in Theme.reduce-motion.
+    callback reduce-motion-changed(bool);
+    in-out property <bool> keep-originals;
+    callback keep-originals-changed(bool);
+    // Changes go into the game's own files instead of the overlay folder (`overlay-folder`).
+    in-out property <bool> write-in-game;
+    in property <bool> can-write-in-game;
+    in property <string> overlay-folder: "mods";
+    callback write-target-changed(bool);
+    in-out property <bool> own-windows: true;
+    callback own-windows-changed(bool);
+    in property <bool> mods-available;
+    in-out property <bool> mods-overlay;
+    callback open-game-chooser(bool);
+    callback open-plugin-folder();
+    callback open-setup();
+    callback overlay-toggled(bool);
+    callback pick-plugin-package();
+    in property <string> plugin-folder;
+    callback plugin-toggled(string, bool);
+    in property <[PluginRow]> plugins;
+    callback reload-plugins();
+    callback set-theme(int);
+    callback set-view(int);
+    in property <string> settings-game;
+    in property <string> settings-game-dir;
+    in-out property <int> settings-tab;
+    // Interface language; separate from the game's text-search language.
+    in property <int> ui-language-index;
+    callback ui-language-changed(int);
+    callback text-scale-chosen(float);
+    callback uninstall-plugin(string);
+    in-out property <bool> update-check;
+    // Tours start on their own the first time their view opens (saved as `tours_off`, inverted);
+    // showing them all again forgets which were seen.
+    in-out property <bool> tours-auto;
+    callback tours-auto-changed(bool);
+    callback tours-reset();
+    // Every tour, to start or to show again by itself.
+    in property <[TourRow]> tour-rows;
+    callback tour-start(string);
+    callback tour-reset(string);
+    callback update-check-changed(bool);
+    callback update-check-now();
+    // How much is logged (index into log-levels), and the log file itself.
+    in property <[string]> log-levels;
+    in-out property <int> log-level-index;
+    callback log-level-changed(int);
+    callback open-log();
+    in-out property <bool> update-prereleases;
+    callback update-prereleases-changed(bool);
+    in property <string> update-status;
+    in property <string> update-version;
+    in-out property <int> view-mode;
+    in-out property <bool> x11-for-drops;
+    callback x11-for-drops-changed(bool);
+    in property <bool> x11-offered;
+    pure callback parse-hex(string) -> color;
+    // Closes this window (before the main window shows a dialog of its own).
+    callback close-window();
+    property <color> chosen: root.parse-hex(root.accent-hex);
+    // The guided tour of this window (`settings` while it runs, "" otherwise) and its step; it was read to its
+    // end or skipped; no tour is to start on its own any more.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    callback tour-done(string);
+    callback tour-all-off();
+    // The group the tour points at; the tab on show places it, as the tour cannot see into the tabs.
+    property <TourStep> tour-mark;
+    // The tab that was on show when the tour started; the tour shows it again at its end.
+    property <int> tour-from-tab;
+
+    changed theme-mode => { root.apply-theme(); }
+    init => { root.apply-theme(); }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    // Each step of the tour shows the tab it is about.
+    changed tour-index => {
+        if root.tour == "settings" {
+            root.settings-tab = root.tour-tab(root.tour-index);
+        }
+    }
+
+    // Shows the tour of the settings from its first step.
+    public function start-tour() {
+        if root.tour == "" {
+            root.tour-from-tab = root.settings-tab;
+        }
+        root.tour-index = 0;
+        root.settings-tab = 0;
+        root.tour = "settings";
+    }
+
+    // The tab a step of the tour is about.
+    pure function tour-tab(index: int) -> int {
+        [0, 0, 1, 2, 3, 2][index]
+    }
+
+    function end-tour() {
+        root.tour = "";
+        root.settings-tab = root.tour-from-tab;
+    }
+
+    VerticalLayout {
+        padding: Theme.space-l;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.space-l;
+            tour-tabs := PillTabs {
+                tabs: [@tr("Appearance"), @tr("Game"), @tr("Behaviour"), @tr("Plugins")];
+                current <=> root.settings-tab;
+            }
+            if root.settings-tab == 0: VerticalLayout {
+                vertical-stretch: 1;
+                property <TourStep> mark: {
+                    x: tour-language.absolute-position.x, y: tour-language.absolute-position.y,
+                    width: tour-language.width, height: tour-language.height,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-l;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        tour-language := SettingsGroup {
+                            icon: @image-url("../icons/lang.svg");
+                            title: @tr("Language");
+                            description: @tr("The language of menus, dialogs and messages.");
+                            SettingRow {
+                                label: @tr("Interface language");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    ComboBox {
+                                        min-width: 220px;
+                                        model: [@tr("System language"), "English", "Deutsch", "Español"];
+                                        current-index: root.ui-language-index;
+                                        selected => { root.ui-language-changed(self.current-index); }
+                                    }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/sun.svg");
+                            title: @tr("Colours");
+                            description: @tr("Light or dark, and the colour of buttons and highlights.");
+                            SettingRow {
+                                label: @tr("Theme");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-m;
+                                    ChoiceCard {
+                                        label: @tr("System");
+                                        selected: root.theme-mode == 0;
+                                        clicked => { root.set-theme(0); }
+                                        // Half light, half dark: follows the system.
+                                        system-light := ThemePreview {
+                                            dark: false;
+                                        }
+                                        Rectangle {
+                                            x: parent.width / 2;
+                                            width: parent.width / 2;
+                                            clip: true;
+                                            ThemePreview {
+                                                x: -parent.x;
+                                                width: system-light.width;
+                                                dark: true;
+                                            }
+                                        }
+                                    }
+                                    ChoiceCard {
+                                        label: @tr("Light");
+                                        selected: root.theme-mode == 1;
+                                        clicked => { root.set-theme(1); }
+                                        ThemePreview {
+                                            dark: false;
+                                        }
+                                    }
+                                    ChoiceCard {
+                                        label: @tr("Dark");
+                                        selected: root.theme-mode == 2;
+                                        clicked => { root.set-theme(2); }
+                                        ThemePreview {
+                                            dark: true;
+                                        }
+                                    }
+                                }
+                            }
+                            SettingRow {
+                                label: @tr("Accent color");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-xs;
+                                    Swatch {
+                                        colour: Theme.dark ? #fb923c : #c2410c;
+                                        label: @tr("OpenRAGE orange");
+                                        selected: Theme.accent-mode == 1;
+                                        clicked => { root.accent-chosen(1, Theme.accent-custom); }
+                                    }
+                                    Swatch {
+                                        colour: Palette.accent-background;
+                                        label: @tr("System default");
+                                        selected: Theme.accent-mode == 0;
+                                        clicked => { root.accent-chosen(0, Theme.accent-custom); }
+                                    }
+                                    // Between the named accents and the free choices.
+                                    Rectangle {
+                                        width: Theme.space-m;
+                                        Rectangle {
+                                            width: 1px;
+                                            height: 20px;
+                                            background: Theme.border;
+                                        }
+                                    }
+                                    for c in [#c2410c, #2563eb, #0891b2, #16a34a, #9333ea, #db2777, #ca8a04]: Swatch {
+                                        colour: c;
+                                        label: root.color-hex(c);
+                                        selected: Theme.accent-mode == 2 && Theme.accent-custom == c;
+                                        clicked => {
+                                            root.accent-hex = root.color-hex(c);
+                                            root.accent-chosen(2, c);
+                                        }
+                                    }
+                                }
+                            }
+                            SettingRow {
+                                label: @tr("Own color");
+                                HorizontalLayout {
+                                    spacing: Theme.space-s;
+                                    max-width: 420px;
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: Theme.radius;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        background: chosen;
+                                    }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.accent-hex;
+                                        accessible-label: @tr("Own color as #rrggbb");
+                                        placeholder-text: @tr("Own color, e.g. #c2410c");
+                                        accepted => {
+                                            if (chosen.alpha > 0) {
+                                                root.accent-chosen(2, chosen);
+                                            }
+                                        }
+                                    }
+                                    Button {
+                                        text: @tr("Use");
+                                        enabled: chosen.alpha > 0;
+                                        clicked => { root.accent-chosen(2, chosen); }
+                                    }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/text.svg");
+                            title: @tr("Text");
+                            description: @tr("The size of all text in OpenRAGE.");
+                            SettingRow {
+                                label: @tr("Text size");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-m;
+                                    for s[i] in [{ label: @tr("Small"), scale: 0.9 }, { label: @tr("Normal"), scale: 1.0 }, { label: @tr("Large"), scale: 1.15 }, { label: @tr("Larger"), scale: 1.3 }]: ChoiceCard {
+                                        width: 96px;
+                                        preview-height: 40px;
+                                        label: s.label;
+                                        selected: Math.abs(Theme.text-scale - s.scale) < 0.01;
+                                        clicked => { root.text-scale-chosen(s.scale); }
+                                        Text {
+                                            text: "Aa";
+                                            font-size: 20px * s.scale;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            color: Theme.text;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/play.svg");
+                            title: @tr("Animations");
+                            description: @tr("Short transitions when the navigation folds, pages switch and dialogs open.");
+                            CheckBox {
+                                text: @tr("Reduce motion (everything appears at once)");
+                                checked: Theme.reduce-motion;
+                                toggled => { root.reduce-motion-changed(self.checked); }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/view-list.svg");
+                            title: @tr("File list");
+                            description: @tr("How folders and files are shown in the main window.");
+                            SettingRow {
+                                label: @tr("Files");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-m;
+                                    for v[i] in [{ label: @tr("List"), icon: @image-url("../icons/view-list.svg") }, { label: @tr("Icons"), icon: @image-url("../icons/view-grid.svg") }, { label: @tr("Large icons"), icon: @image-url("../icons/view-large.svg") }]: ChoiceCard {
+                                        width: 112px;
+                                        preview-height: 36px;
+                                        label: v.label;
+                                        selected: root.view-mode == i;
+                                        clicked => { root.set-view(i); }
+                                        Image {
+                                            width: 28px;
+                                            height: 28px;
+                                            source: v.icon;
+                                            colorize: root.view-mode == i ? Theme.accent : Theme.text-muted;
+                                        }
+                                    }
+                                }
+                            }
+                            SettingRow {
+                                label: @tr("File icons");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-m;
+                                    ChoiceCard {
+                                        width: 112px;
+                                        preview-height: 36px;
+                                        label: @tr("Colourful");
+                                        selected: Theme.colour-icons;
+                                        clicked => { root.icon-style-chosen(true); }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            spacing: Theme.space-s;
+                                            for name in [@image-url("../icons/color/folder.svg"), @image-url("../icons/color/audio.svg"), @image-url("../icons/color/archive.svg")]: Image {
+                                                width: 24px;
+                                                height: 24px;
+                                                y: (parent.height - self.height) / 2;
+                                                source: name;
+                                            }
+                                        }
+                                    }
+                                    ChoiceCard {
+                                        width: 112px;
+                                        preview-height: 36px;
+                                        label: @tr("Line drawings");
+                                        selected: !Theme.colour-icons;
+                                        clicked => { root.icon-style-chosen(false); }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            spacing: Theme.space-s;
+                                            for name in [@image-url("../icons/folder.svg"), @image-url("../icons/audio.svg"), @image-url("../icons/archive.svg")]: Image {
+                                                width: 24px;
+                                                height: 24px;
+                                                y: (parent.height - self.height) / 2;
+                                                source: name;
+                                                colorize: Theme.text-muted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            SettingRow {
+                                label: @tr("Group by");
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Theme.space-s;
+                                    AccentButton {
+                                        text: @tr("File type");
+                                        primary: root.group-by == 1;
+                                        clicked => { root.group-by-chosen(1); }
+                                    }
+                                    AccentButton {
+                                        text: @tr("Category");
+                                        primary: root.group-by == 2;
+                                        clicked => { root.group-by-chosen(2); }
+                                    }
+                                    AccentButton {
+                                        text: @tr("Nothing");
+                                        primary: root.group-by == 0;
+                                        clicked => { root.group-by-chosen(0); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.settings-tab == 1: VerticalLayout {
+                vertical-stretch: 1;
+                property <TourStep> mark: {
+                    x: tour-game.absolute-position.x, y: tour-game.absolute-position.y,
+                    width: tour-game.width, height: tour-game.height,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-l;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        tour-game := SettingsGroup {
+                            icon: @image-url("../icons/open.svg");
+                            title: @tr("Open game");
+                            HorizontalLayout {
+                                spacing: Theme.space-s;
+                                Image {
+                                    source: @image-url("../logo.svg");
+                                    width: 32px;
+                                    height: 32px;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: root.settings-game;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        text: root.settings-game-dir;
+                                        font-size: Theme.font-small;
+                                        wrap: char-wrap;
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Theme.space-s;
+                                Button {
+                                    text: @tr("Switch game…");
+                                    enabled: root.games.length > 1;
+                                    clicked => {
+                                        root.close-window();
+                                        root.open-game-chooser(true);
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Add or change a game…");
+                                    clicked => {
+                                        root.close-window();
+                                        root.open-setup();
+                                    }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/play.svg");
+                            title: @tr("At start");
+                            CheckBox {
+                                text: @tr("Ask which game to open at start");
+                                enabled: root.games.length > 1;
+                                checked: root.ask-game;
+                                toggled => { root.ask-game-changed(self.checked); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.settings-tab == 2: VerticalLayout {
+                vertical-stretch: 1;
+                // The Mods group (between Windows and Updates), or the Tours group.
+                property <TourStep> mark: root.tour-index == 5 ? {
+                    x: tour-tours.absolute-position.x, y: tour-tours.absolute-position.y,
+                    width: tour-tours.width, height: tour-tours.height,
+                } : {
+                    x: tour-updates.absolute-position.x,
+                    y: tour-windows.absolute-position.y + tour-windows.height + Theme.space-l,
+                    width: tour-updates.width,
+                    height: tour-updates.absolute-position.y - tour-windows.absolute-position.y - tour-windows.height - 2 * Theme.space-l,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
+                // While the tour points at the Mods or the Tours group, it sits at the bottom of the view, leaving room
+                // for the bubble above it.
+                property <length> tour-bottom: root.tour-index == 5 ? tour-tours.y + tour-tours.height : tour-updates.y - Theme.space-l;
+                ScrollView {
+                    content-y: root.tour == "settings" && (root.tour-index == 3 || root.tour-index == 5)
+                        ? max(self.visible-height - self.content-height, min(0px, self.visible-height - parent.tour-bottom - Theme.space-m))
+                        : 0;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-l;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        tour-windows := SettingsGroup {
+                            icon: @image-url("../icons/panel-right.svg");
+                            title: @tr("Windows");
+                            CheckBox {
+                                text: @tr("Show the change history in its own window");
+                                checked: root.history-in-window;
+                                toggled => {
+                                    root.history-in-window = self.checked;
+                                    root.history-window-changed(self.checked);
+                                }
+                            }
+                            CheckBox {
+                                text: @tr("Open texture dictionaries and audio containers in a window of their own (otherwise what they hold is listed in the file list)");
+                                checked: root.own-windows;
+                                toggled => {
+                                    root.own-windows = self.checked;
+                                    root.own-windows-changed(self.checked);
+                                }
+                            }
+                            if root.x11-offered: CheckBox {
+                                text: @tr("Open the window on X11 instead of Wayland, so files can be dropped from other applications (after a restart)");
+                                checked: root.x11-for-drops;
+                                toggled => {
+                                    root.x11-for-drops = self.checked;
+                                    root.x11-for-drops-changed(self.checked);
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/folder-mods.svg");
+                            title: @tr("Mods");
+                            CheckBox {
+                                text: @tr("Write changes directly into the game files instead of the {} folder (originals are kept as set below)", root.overlay-folder);
+                                enabled: root.can-write-in-game;
+                                checked: root.write-in-game;
+                                toggled => {
+                                    root.write-in-game = self.checked;
+                                    root.write-target-changed(self.checked);
+                                }
+                            }
+                            if root.write-in-game: Text {
+                                wrap: word-wrap;
+                                color: Theme.warning;
+                                text: @tr("Game updates and file checks in the launcher can undo these changes or break the game. Never play online with changed game files.");
+                            }
+                            CheckBox {
+                                text: @tr("Keep a copy of a game archive before changing it in place (can need as much space as the archive)");
+                                checked: root.keep-originals;
+                                toggled => {
+                                    root.keep-originals = self.checked;
+                                    root.keep-originals-changed(self.checked);
+                                }
+                            }
+                            CheckBox {
+                                text: @tr("Preview the game with mods (only changes what OpenRAGE shows)");
+                                enabled: root.mods-available;
+                                checked: root.mods-overlay;
+                                toggled => {
+                                    root.mods-overlay = self.checked;
+                                    root.overlay-toggled(self.checked);
+                                }
+                            }
+                        }
+                        tour-updates := SettingsGroup {
+                            icon: @image-url("../icons/import.svg");
+                            title: @tr("Updates");
+                            CheckBox {
+                                text: @tr("Look for a new version at start (asks GitHub at most once a day)");
+                                checked: root.update-check;
+                                toggled => {
+                                    root.update-check = self.checked;
+                                    root.update-check-changed(self.checked);
+                                }
+                            }
+                            CheckBox {
+                                text: @tr("Offer pre-releases (betas and release candidates) too");
+                                checked: root.update-prereleases;
+                                toggled => {
+                                    root.update-prereleases = self.checked;
+                                    root.update-prereleases-changed(self.checked);
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Theme.space-s;
+                                Button {
+                                    text: @tr("Check for updates now");
+                                    clicked => { root.update-check-now(); }
+                                }
+                                Text {
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    color: Theme.text-muted;
+                                    text: root.update-status != "" ? root.update-status : root.update-version;
+                                }
+                            }
+                        }
+                        tour-tours := SettingsGroup {
+                            icon: @image-url("../icons/help.svg");
+                            title: @tr("Tours");
+                            CheckBox {
+                                text: @tr("Start a view's tour on its own the first time the view is opened");
+                                checked: root.tours-auto;
+                                toggled => {
+                                    root.tours-auto = self.checked;
+                                    root.tours-auto-changed(self.checked);
+                                }
+                            }
+                            for t in root.tour-rows: HorizontalLayout {
+                                spacing: Theme.space-s;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: TourNames.title(t.id);
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        text: t.seen ? @tr("Seen") : !t.can-start ? TourNames.note(t.id) : @tr("Not seen yet");
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Start");
+                                    enabled: t.can-start;
+                                    clicked => { root.tour-start(t.id); }
+                                }
+                                Button {
+                                    text: @tr("Reset");
+                                    enabled: t.seen;
+                                    clicked => { root.tour-reset(t.id); }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: @tr("Show all tours again");
+                                    clicked => { root.tours-reset(); }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/text.svg");
+                            title: @tr("Log");
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Theme.space-s;
+                                Text {
+                                    vertical-alignment: center;
+                                    color: Theme.text;
+                                    text: @tr("Log:");
+                                }
+                                ComboBox {
+                                    model: root.log-levels;
+                                    current-index: root.log-level-index;
+                                    selected => {
+                                        root.log-level-index = self.current-index;
+                                        root.log-level-changed(self.current-index);
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Open log");
+                                    clicked => { root.open-log(); }
+                                }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/script.svg");
+                            title: @tr("GTA VI names");
+                            Text {
+                                text: @tr("GTA VI name list: a text file with one path per line that OpenRAGE tries as names of archive entries. A path only names an entry whose stored hash it has. OpenRAGE ships no such list.");
+                                wrap: word-wrap;
+                                color: Theme.text-muted;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Theme.space-s;
+                                Button {
+                                    text: @tr("Choose name list…");
+                                    enabled: !root.gta6-names-busy;
+                                    clicked => { root.gta6-names-choose(); }
+                                }
+                                Button {
+                                    text: @tr("Download list…");
+                                    enabled: !root.gta6-names-busy;
+                                    clicked => { root.gta6-names-download(); }
+                                }
+                                Button {
+                                    text: @tr("Remove");
+                                    enabled: root.gta6-names-set;
+                                    clicked => { root.gta6-names-remove(); }
+                                }
+                            }
+                            Text {
+                                text: root.gta6-names-notice;
+                                wrap: word-wrap;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                text: root.gta6-names-text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+            if root.settings-tab == 3: VerticalLayout {
+                vertical-stretch: 1;
+                // The note on plugins and the buttons below it.
+                property <TourStep> mark: {
+                    x: tour-plugins.absolute-position.x, y: tour-plugins.absolute-position.y,
+                    width: tour-plugins.width,
+                    height: tour-plugin-buttons.absolute-position.y + tour-plugin-buttons.height - tour-plugins.absolute-position.y,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-l;
+                        padding: Theme.space-m;
+                        padding-left: 0;
+                        tour-plugins := Text {
+                            text: @tr("Plugins add previews and actions for more file types. They run in a sandbox: they see only the files you open with them, plus the game's files if you allow it, and cannot change anything or go online. New plugins stay off until you turn them on.");
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        tour-plugin-buttons := HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            AccentButton {
+                                text: @tr("Install plugin…");
+                                clicked => { root.pick-plugin-package(); }
+                            }
+                            Button {
+                                text: @tr("Open plugin folder");
+                                clicked => { root.open-plugin-folder(); }
+                            }
+                            Button {
+                                text: @tr("Reload plugins");
+                                clicked => { root.reload-plugins(); }
+                            }
+                        }
+                        SettingsGroup {
+                            icon: @image-url("../icons/package.svg");
+                            title: @tr("Installed plugins");
+                            if root.plugins.length == 0: Text {
+                                text: @tr("No plugins installed. Put a plugin's folder into the plugin folder, then reload.");
+                                wrap: word-wrap;
+                                color: Theme.text-muted;
+                            }
+                            for p in root.plugins: HorizontalLayout {
+                                spacing: Theme.space-s;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: p.title + "  ·  " + p.status;
+                                        font-weight: 600;
+                                        color: p.broken ? Theme.danger : Theme.text;
+                                    }
+                                    if p.description != "": Text {
+                                        text: p.description;
+                                        font-size: Theme.font-small;
+                                        wrap: word-wrap;
+                                        color: Theme.text-muted;
+                                    }
+                                    Text {
+                                        text: p.permissions;
+                                        font-size: Theme.font-small;
+                                        wrap: word-wrap;
+                                        color: p.broken ? Theme.danger : Theme.text-muted;
+                                    }
+                                }
+                                // Centred beside the description, like the button.
+                                if !p.broken: VerticalLayout {
+                                    alignment: center;
+                                    CheckBox {
+                                        horizontal-stretch: 0;
+                                        text: @tr("On");
+                                        checked: p.enabled;
+                                        accessible-label: @tr("Enable {}", p.title);
+                                        toggled => { root.plugin-toggled(p.id, self.checked); }
+                                    }
+                                }
+                                if p.removable: VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        text: @tr("Uninstall");
+                                        accessible-label: @tr("Uninstall {}", p.title);
+                                        clicked => { root.uninstall-plugin(p.id); }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.plugin-folder;
+                                font-size: Theme.font-small;
+                                wrap: char-wrap;
+                                color: Theme.text-muted;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The guided tour of the settings (its row in Behaviour → Tours; never on its own).
+    if root.tour == "settings": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/settings.svg"),
+                title: @tr("Four tabs"),
+                body: @tr("Pick a tab; there is no Save button."),
+                points: [
+                    { label: @tr("Appearance"), text: @tr("language, colours and text size") },
+                    { label: @tr("Game"), text: @tr("switch or add a game") },
+                    { label: @tr("Behaviour"), text: @tr("windows, mods, updates and tours") },
+                    { label: @tr("Plugins"), text: @tr("more file types") },
+                ],
+                x: tour-tabs.absolute-position.x, y: tour-tabs.absolute-position.y, width: tour-tabs.width, height: tour-tabs.height,
+            },
+            {
+                icon: @image-url("../icons/lang.svg"),
+                title: @tr("How OpenRAGE looks"),
+                body: @tr("The language first, the look below it."),
+                points: [
+                    { label: @tr("Colours"), text: @tr("light or dark, and the accent colour") },
+                    { label: @tr("Text"), text: @tr("a larger or smaller size") },
+                    { label: @tr("Animations"), text: @tr("less motion") },
+                    { label: @tr("File list"), text: @tr("how folders and files are grouped") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/open.svg"),
+                title: @tr("Your games"),
+                body: @tr("The game OpenRAGE shows."),
+                points: [
+                    { label: @tr("Switch game…"), text: @tr("to another game you set up") },
+                    { label: @tr("Add or change a game…"), text: @tr("a new game or another folder") },
+                    { label: @tr("GTA VI names"), text: @tr("names for archive entries, under Behaviour") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/folder-mods.svg"),
+                title: @tr("Where changes go"),
+                body: @tr("Changes go into the {} folder, not into the game.", root.overlay-folder),
+                points: [
+                    { label: @tr("Game files"), text: @tr("write into them directly (not for GTA VI)") },
+                    { label: @tr("Keep a copy"), text: @tr("of an archive before it is changed in place") },
+                    { label: @tr("Mods overlay"), text: @tr("show the game as it sees itself with mods") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/package.svg"),
+                title: @tr("Plugins"),
+                body: @tr("Plugins run in a sandbox and stay off until you turn them on."),
+                points: [
+                    { label: @tr("Install plugin…"), text: @tr("from its package") },
+                    { label: @tr("Plugin folder"), text: @tr("put a plugin's folder there, then reload") },
+                    { label: @tr("On"), text: @tr("switch a plugin on in the list below") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/help.svg"),
+                title: @tr("Tours"),
+                body: @tr("Every tour of OpenRAGE, this one included."),
+                points: [
+                    { label: @tr("Start"), text: @tr("show a tour now") },
+                    { label: @tr("Reset"), text: @tr("forget that a tour was seen") },
+                    { label: @tr("Show all tours again"), text: @tr("forget all, turn tours on") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+        ];
+        done => {
+            root.end-tour();
+            root.tour-done("settings");
+        }
+        all-off => {
+            root.end-tour();
+            root.tour-all-off();
+        }
+    }
+}

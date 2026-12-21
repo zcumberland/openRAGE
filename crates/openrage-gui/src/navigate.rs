@@ -4,6 +4,8 @@ use crate::*;
 
 mod file_list;
 
+pub(crate) use file_list::listed_row;
+
 pub(crate) fn start_browsing(ui: &AppWindow) {
     plugins::set_game(with_app(|a| a.game_dir.clone()).as_deref());
     let label = with_app(|a| a.game_dir.as_deref().and_then(detect::game_name)).unwrap_or("Game");
@@ -14,6 +16,7 @@ pub(crate) fn start_browsing(ui: &AppWindow) {
     );
     ui.set_overlay_folder(overlay_name().into());
     show_write_target(ui);
+    ui.set_installed_notice(SharedString::new());
     let mods = with_app(|a| a.game_dir.as_deref().and_then(rage_mods::mods_dir).is_some());
     with_app(|a| a.overlay = mods);
     ui.set_mods_available(mods);
@@ -27,10 +30,11 @@ pub(crate) fn start_browsing(ui: &AppWindow) {
     });
     ui.set_window_title(title.into());
     ui.set_has_world_map(with_app(|a| a.game_dir.as_deref().is_some_and(has_world_map)));
+    crate::assets_ui::game_opened(ui);
     start_index_update(ui);
     // GTA VI: its archives are read through once to find their files. That
     // starts now, not when an archive is opened first.
-    match with_app(|a| a.game_dir.clone()).filter(|d| detect::is_gta6_dir(d)) {
+    match with_app(|a| a.game_dir.clone()).filter(|d| detect::game_of(d, &["gta6"]) == Some(Game::Gta6)) {
         Some(dir) => {
             openrage_app::rpf9::index_in_background(&dir);
             crate::names_ui::offer_list(ui);
@@ -41,6 +45,7 @@ pub(crate) fn start_browsing(ui: &AppWindow) {
     refresh_tool_menu(ui);
     refresh_undo(ui);
     navigate(ui, "", true);
+    crate::tour::offer_files(ui);
     // Optional start path, e.g. `openrage-gui x64e.rpf/levels/gta5/vehicles.rpf/adder.yft`.
     if let Some(arg) = std::env::args().nth(1) {
         if arg.to_ascii_lowercase().ends_with(".oiv") && Path::new(&arg).is_file() {
@@ -57,8 +62,7 @@ pub(crate) fn start_browsing(ui: &AppWindow) {
 
 /// Whether the game's whole map can be shown (Tools → Map of the game): GTA VI, GTA V, RDR2 and GTA IV.
 pub(crate) fn has_world_map(dir: &Path) -> bool {
-    let placed_by_map_files = detect::is_gta6_dir(dir) || detect::is_gta5_dir(dir) || detect::is_rdr2_dir(dir);
-    placed_by_map_files || openrage_app::gta4::is_gta4_dir(dir)
+    detect::is_game_dir(dir)
 }
 
 pub(crate) fn rebuild_tree(ui: &AppWindow) {
@@ -82,6 +86,40 @@ pub(crate) fn navigate(ui: &AppWindow, path: &str, record: bool) {
 /// [`navigate`], then `then` once the folder is shown (not when listing it
 /// failed or a newer navigation took its place).
 pub(crate) fn navigate_then(ui: &AppWindow, path: &str, record: bool, then: impl FnOnce(&AppWindow) + Send + 'static) {
+    navigate_with(ui, path, record, then, None);
+}
+
+/// What to do instead of showing the error when a place is not there (any more).
+type NotFound = Box<dyn FnOnce(&AppWindow, RpfError) + Send>;
+
+/// [`navigate_then`], but a place that is not there is left to `not_found` instead of shown as an error: the file
+/// list stays as it is (a favourite that was moved or deleted).
+pub(crate) fn navigate_or(
+    ui: &AppWindow,
+    path: &str,
+    record: bool,
+    then: impl FnOnce(&AppWindow) + Send + 'static,
+    not_found: impl FnOnce(&AppWindow, RpfError) + Send + 'static,
+) {
+    navigate_with(ui, path, record, then, Some(Box::new(not_found)));
+}
+
+/// Whether listing failed because the place is not there: not in its archive, or not on the disk.
+pub(crate) fn is_not_found(e: &RpfError) -> bool {
+    match e {
+        RpfError::NotFound(_) => true,
+        RpfError::Io(e) => e.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
+fn navigate_with(
+    ui: &AppWindow,
+    path: &str,
+    record: bool,
+    then: impl FnOnce(&AppWindow) + Send + 'static,
+    not_found: Option<NotFound>,
+) {
     log::debug!("Open {path:?}");
     if navigate_special(ui, path, record) {
         then(ui);
@@ -93,34 +131,57 @@ pub(crate) fn navigate_then(ui: &AppWindow, path: &str, record: bool, then: impl
         return;
     };
     let generation = counter.fetch_add(1, Ordering::Relaxed) + 1;
-    let done = Arc::new(AtomicBool::new(false));
-    {
-        let (counter, done, weak) = (Arc::clone(&counter), Arc::clone(&done), ui.as_weak());
-        let label = browser::normalize(path);
-        let label = if label.is_empty() { "the game folder".to_owned() } else { label };
-        slint::Timer::single_shot(Duration::from_millis(150), move || {
-            if !done.load(Ordering::Relaxed)
-                && counter.load(Ordering::Relaxed) == generation
-                && let Some(ui) = weak.upgrade()
-            {
-                ui.set_status(format!("Opening {label}…").into());
-            }
-        });
-    }
+    // Its row (or, if it has none, the file list) shows a spinner if this takes a moment.
+    let loading = loading::begin(ui, loading::Kind::Place(browser::normalize(path)));
+    say_opening_later(ui, path, Arc::clone(&counter), generation);
     let weak = ui.as_weak();
     let path = path.to_owned();
     std::thread::spawn(move || {
         let result = browser::list(&dir, &path, keys.clone(), overlay);
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            done.store(true, Ordering::Relaxed);
+            let _loading = loading;
             if counter.load(Ordering::Relaxed) != generation {
                 return;
             }
+            let Some(result) = hand_not_found(&ui, result, not_found) else { return };
             if show_listing(&ui, result, &dir, keys, overlay, record) {
                 then(&ui);
             }
         });
     });
+}
+
+/// Says "Opening …" in the status bar if listing `path` is still not done after a moment and no newer navigation
+/// took its place.
+fn say_opening_later(ui: &AppWindow, path: &str, counter: Arc<AtomicU64>, generation: u64) {
+    let weak = ui.as_weak();
+    let path = browser::normalize(path);
+    slint::Timer::single_shot(Duration::from_millis(200), move || {
+        if loading::is_opening_place(&path)
+            && counter.load(Ordering::Relaxed) == generation
+            && let Some(ui) = weak.upgrade()
+        {
+            let label = if path.is_empty() { "the game folder" } else { &path };
+            ui.set_status(format!("Opening {label}…").into());
+        }
+    });
+}
+
+/// Leaves a place that is not there to `not_found`, if there is one (`None` then); any other result is shown.
+fn hand_not_found(
+    ui: &AppWindow,
+    result: Result<(Listing, Option<String>), RpfError>,
+    not_found: Option<NotFound>,
+) -> Option<Result<(Listing, Option<String>), RpfError>> {
+    match (result, not_found) {
+        (Err(e), Some(not_found)) if is_not_found(&e) => {
+            ui.set_status(SharedString::new());
+            not_found(ui, e);
+            update_nav_buttons(ui);
+            None
+        }
+        (result, _) => Some(result),
+    }
 }
 
 /// [`navigate`] on the UI thread, for code that reads the new listing right
@@ -211,6 +272,7 @@ pub(crate) fn update_nav_buttons(ui: &AppWindow) {
 }
 
 pub(crate) fn refresh_tree(ui: &AppWindow, selected: Option<usize>) {
+    let opening = loading::Opening::now();
     let rows: Vec<TreeRow> = with_app(|a| {
         a.tree
             .nodes
@@ -226,6 +288,7 @@ pub(crate) fn refresh_tree(ui: &AppWindow, selected: Option<usize>) {
                     icon: icon.into(),
                     tint,
                     archive: n.kind == ItemKind::Archive,
+                    opening: opening.has(&n.vpath),
                 }
             })
             .collect()
@@ -259,10 +322,67 @@ pub(crate) fn refresh_files(ui: &AppWindow, select: Option<&str>) {
     file_list::show_texture_mode(ui, selected_row);
     file_list::show_history_mode(ui);
     file_list::show_archive_mode(ui, selected_row);
+    file_list::show_folder_menu(ui);
     if let (Some(row), Some(_)) = (selected_row, select) {
         select_row(ui, row);
     }
     program_icons::show(ui);
+}
+
+/// An entry of the context menu on the empty part of the file list: "deselect" (the right click itself),
+/// "refresh" or "reveal".
+pub(crate) fn folder_action(ui: &AppWindow, action: &str) {
+    match action {
+        "deselect" => clear_selection(ui),
+        "refresh" => {
+            if let Some(vpath) = with_app(|a| a.listing.as_ref().map(|l| l.vpath.clone())) {
+                navigate(ui, &vpath, false);
+            }
+        }
+        "reveal" => reveal_folder(ui),
+        _ => log::warn!("Unknown folder action {action:?}"),
+    }
+}
+
+/// Nothing selected any more: no row, no marks, and the folder's own info in the panel.
+fn clear_selection(ui: &AppWindow) {
+    marks::drop_marks(ui);
+    let had = with_app(|a| {
+        a.pending_viewer = false;
+        a.selected.take().is_some()
+    });
+    if !had && ui.get_file_selected() < 0 {
+        return;
+    }
+    ui.set_file_selected(-1);
+    ui.set_image_viewable(false);
+    ui.set_history_group(SharedString::new());
+    groups::show_selection(ui);
+    file_list::show_texture_mode(ui, None);
+    file_list::show_archive_mode(ui, None);
+    show_folder_info(ui);
+}
+
+/// Shows the folder on show in the system's file manager: a folder on disk opens, an archive's folder shows the
+/// archive on disk.
+fn reveal_folder(ui: &AppWindow) {
+    let place = with_app(|a| {
+        let l = a.listing.as_ref()?;
+        match &l.location {
+            Location::Search { .. } | Location::Changes { .. } | Location::History => None,
+            Location::Disk(dir) if trash_ui::on_disk(l) => Some(Err(dir.clone())),
+            _ => Some(Ok(l.vpath.clone())),
+        }
+    });
+    match place {
+        Some(Err(dir)) => {
+            if let Err(e) = file_manager::open(&dir) {
+                show_error(ui, e);
+            }
+        }
+        Some(Ok(vpath)) => reveal_vpath(ui, &vpath, true),
+        None => {}
+    }
 }
 
 /// The query of the search results on show ("" when the list is something else).
@@ -303,7 +423,7 @@ pub(crate) fn is_viewable(item: &Item) -> bool {
 /// Files that open in the text editor (by extension; binary contents are
 /// detected when opening).
 pub(crate) fn is_text_file(item: &Item) -> bool {
-    const TEXT: [&str; 19] = [
+    const TEXT: [&str; 21] = [
         "xml",
         "meta",
         "txt",
@@ -323,6 +443,8 @@ pub(crate) fn is_text_file(item: &Item) -> bool {
         "nametable",
         "yldb",
         "wpl",
+        "nod",
+        "wnv",
     ];
     let ext = item.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     matches!(item.kind, ItemKind::File)
@@ -393,21 +515,23 @@ pub(crate) fn file_row(item: &Item) -> FileRow {
         tint,
         has_picture: false,
         picture: Default::default(),
+        opening: false,
         can_open: is_openable(item),
         other_way: container_window::other_way(item),
         can_view: is_viewable(item),
-        is_model: is_model_item(item),
-        is_openformats: openformats.is_some(),
-        can_import_openformats: openformats.is_some_and(|k| k.can_import()),
+        exports: ModelRc::default(),
+        can_import_openformats: openformats.is_some(),
         can_edit_text: is_text_file(item),
         is_meta: is_meta_file(item),
-        is_gfx: item.name.to_ascii_lowercase().ends_with(".gfx"),
-        is_table: is_text_file(item) && openrage_app::texttable::is_text_table(&item.name),
         can_duplicate: false,
         marked: false,
         as_textures: false,
         as_xml: false,
         as_models: false,
+        as_audio: false,
+        as_openformats: false,
+        on_disk: false,
+        can_reveal: false,
         plugin_actions: plugin_actions(item),
         kind: file_list::row_kind(item, type_name),
         size: file_list::row_size(item),
@@ -601,7 +725,10 @@ fn textures_info(l: &Listing, dict: &rage_formats::ytd::TextureDictionary, name:
         vec![
             kv("Type", "Texture dictionary"),
             kv("Textures", dict.textures.len()),
-            note("Extract… exports DDS files like OpenIV; Save PNG… exports images."),
+            note(
+                "Export to DDS… saves the textures as the game has them, with all mipmaps (Extract… does the same); \
+                 Export to PNG… saves pictures.",
+            ),
         ],
         badges::icon(name, ItemKind::Resource),
     )
@@ -637,7 +764,7 @@ fn archive_rows(location: &Location) -> Meta {
                 kv("Entries", grouped(h.entry_count as usize)),
                 note(
                     "Changes go into lml/replace (Lenny's Mod Loader), never into the game's archives. \
-                     Names come from `openrage rdr2-names`; unnamed files are under hash/.",
+                     Names are collected from the game on first use; unnamed files are under hash/.",
                 ),
             ]
         }

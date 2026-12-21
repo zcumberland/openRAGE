@@ -3,8 +3,11 @@
 pub mod cutscene;
 pub mod effects;
 mod field;
+pub mod sounds;
+mod text;
 
 pub use field::Field;
+pub use text::TextForm;
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,14 +23,15 @@ use rage_rpf::{Gta4Archive, Gta4EntryId, vfs};
 use crate::extract::ExtractSummary;
 
 /// The game executable, which holds the archive key.
-pub const EXECUTABLE: &str = "GTAIV.exe";
+pub const EXECUTABLE: &str = rage_core::game::GTA4_EXE;
 
 /// An encrypted archive every GTA IV installation has, used to check the key.
 const PROOF_ARCHIVE: &str = "pc/models/cdimages/vehicles.img";
 
 /// Whether `dir` is a GTA IV game folder (the one holding `GTAIV.exe`).
-pub fn is_gta4_dir(dir: &Path) -> bool {
-    dir.join(EXECUTABLE).is_file()
+#[allow(clippy::disallowed_methods)] // reads the programs of one folder: see clippy.toml
+fn is_gta4_dir(dir: &Path) -> bool {
+    rage_core::game::Game::programs(dir).contains(&rage_core::game::Game::Gta4)
 }
 
 /// The Steam folder `Grand Theft Auto IV` keeps the game in its `GTAIV`
@@ -266,6 +270,8 @@ pub struct TextureIndex {
     members: OnceLock<HashMap<u32, (PathBuf, String)>>,
     /// Interiors (`mlo` sections): name hash → the objects inside.
     mlos: HashMap<u32, Vec<MloEntity>>,
+    /// How far away objects are drawn (`objs`, `tobj`): name hash → metres.
+    draw_distances: HashMap<u32, f32>,
 }
 
 /// In an `mlo` section: the interior being read, and whether its rooms and
@@ -292,6 +298,34 @@ pub enum ModelSource {
     File(String),
     /// Virtual path of a `.wdd` and the model's name hash in it.
     Member { dictionary: String, hash: u32 },
+}
+
+/// The section an `.ide` line without fields starts (`cars`), empty for the
+/// `end` of one; `None` for a record.
+fn ide_section(line: &str) -> Option<String> {
+    if line.contains(',') {
+        return None;
+    }
+    Some(if line.eq_ignore_ascii_case("end") { String::new() } else { line.to_ascii_lowercase() })
+}
+
+/// The records of the `wanted` sections of an `.ide` file with the name of
+/// their section. The game's files leave out some commas, so fields end at
+/// white space as well; a record has at least one.
+pub fn ide_records<'a>(text: &'a str, wanted: &[&str]) -> Vec<(String, Vec<&'a str>)> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(next) = ide_section(line) {
+            section = next;
+        } else if wanted.contains(&section.as_str()) {
+            let row: Vec<&str> = line.split([',', ' ', '\t']).filter(|f| !f.is_empty()).collect();
+            if !row.is_empty() {
+                out.push((section.clone(), row));
+            }
+        }
+    }
+    out
 }
 
 impl TextureIndex {
@@ -337,8 +371,8 @@ impl TextureIndex {
             if section == "mlo" && self.mlo_line(line, &mut mlo) {
                 continue;
             }
-            if !line.contains(',') {
-                section = if line.eq_ignore_ascii_case("end") { String::new() } else { line.to_ascii_lowercase() };
+            if let Some(next) = ide_section(line) {
+                section = next;
                 continue;
             }
             self.ide_model_line(&section, line);
@@ -395,6 +429,11 @@ impl TextureIndex {
             && let Some(model) = line.split(',').next().map(str::trim).filter(|m| !m.is_empty())
         {
             self.model_names.entry(rage_core::hash::joaat(model)).or_insert_with(|| model.to_owned());
+            if matches!(section, "objs" | "tobj")
+                && let Some(far) = line.split(',').nth(2).and_then(|d| d.trim().parse::<f32>().ok())
+            {
+                self.draw_distances.entry(rage_core::hash::joaat(model)).or_insert(far);
+            }
         }
         let mut fields = line.split(',').map(|f| f.trim().to_ascii_lowercase());
         let (Some(a), Some(b)) = (fields.next(), fields.next()) else { return };
@@ -415,6 +454,11 @@ impl TextureIndex {
     /// The objects inside an interior (a model placed like any other).
     pub fn mlo_entities(&self, hash: u32) -> Option<&[MloEntity]> {
         self.mlos.get(&hash).map(Vec::as_slice)
+    }
+
+    /// How far away a model is drawn (metres), if an `.ide` file says.
+    pub fn draw_distance(&self, hash: u32) -> Option<f32> {
+        self.draw_distances.get(&hash).copied()
     }
 
     /// A model's name from its hash, if an `.ide` file defines it.
@@ -704,14 +748,24 @@ fn load_placed(
     Ok(crate::world::MapScene { models, objects, missing })
 }
 
-/// GTA IV's vehicle colours (the `col` section of `common/data/carcols.dat`,
-/// the episode's own first): RGB from 0 to 1, by number.
+/// The texts of `common/data/carcols.dat`: the base game's, then the
+/// episode's own, which adds to it.
+pub fn carcols(game: &Path, episode: &str) -> Vec<String> {
+    let mut from = vec![""];
+    if !episode.is_empty() {
+        from.push(episode);
+    }
+    from.iter()
+        .filter_map(|e| vfs::find_case_insensitive(game, &format!("{e}common/data/carcols.dat")))
+        .filter_map(|p| fs::read(p).ok())
+        .map(|data| String::from_utf8_lossy(&data).into_owned())
+        .collect()
+}
+
+/// GTA IV's vehicle colours (the `col` sections of `carcols.dat`): RGB from 0
+/// to 1, by number. An episode's colours are numbered after the base game's.
 pub fn car_colours(game: &Path, episode: &str) -> Vec<[f32; 3]> {
-    let text = [format!("{episode}common/data/carcols.dat"), "common/data/carcols.dat".to_owned()]
-        .iter()
-        .find_map(|rel| vfs::find_case_insensitive(game, rel).and_then(|p| fs::read(p).ok()))
-        .unwrap_or_default();
-    parse_car_colours(&String::from_utf8_lossy(&text))
+    carcols(game, episode).iter().flat_map(|text| parse_car_colours(text)).collect()
 }
 
 fn parse_car_colours(text: &str) -> Vec<[f32; 3]> {

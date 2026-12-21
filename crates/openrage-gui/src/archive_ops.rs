@@ -4,7 +4,7 @@ use crate::*;
 
 mod texture_edit;
 
-/// Exports the selected texture, or all textures of the open dictionary, as DDS or PNG.
+/// Exports the selected textures, or all textures of the open dictionary, as DDS or PNG.
 pub(crate) fn export_textures(ui: &AppWindow, png: bool) {
     let Some((dict, selected, dict_name)) = with_app(|a| {
         let l = a.listing.as_ref()?;
@@ -16,11 +16,15 @@ pub(crate) fn export_textures(ui: &AppWindow, png: bool) {
     };
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let title = if png { "Save PNG to folder" } else { "Export DDS to folder" };
-        let Some(out) = rfd::FileDialog::new().set_title(title).pick_folder() else { return };
+        let Some(out) = rfd::FileDialog::new().set_title(export_title(png)).pick_folder() else { return };
         let msg = write_textures(&dict, (!selected.is_empty()).then_some(selected.as_slice()), &out, &dict_name, png);
         let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
     });
+}
+
+/// The title of the folder dialog for exporting textures.
+pub(crate) fn export_title(png: bool) -> &'static str {
+    if png { "Export textures to PNG" } else { "Export textures to DDS" }
 }
 
 /// Writes textures of a dictionary into `out` as DDS or PNG files and says how that went. Without `picked`,
@@ -75,27 +79,57 @@ pub(crate) fn write_textures(
 
 #[derive(Debug, Clone)]
 pub(crate) enum Prompt {
-    Rename { vpath: String },
-    NewFolder { dir: String },
+    Rename {
+        vpath: String,
+    },
+    NewFolder {
+        dir: String,
+    },
+    /// A folder on disk: renaming the file or folder at `path`.
+    DiskRename {
+        path: PathBuf,
+    },
+    /// A folder on disk: a new folder in `dir`.
+    DiskFolder {
+        dir: PathBuf,
+    },
 }
 
 /// Virtual path and name of the selected entry in an archive listing.
 pub(crate) fn selected_entry() -> Option<(String, String)> {
     with_app(|a| {
         let l = a.listing.as_ref()?;
-        let item = &l.items[a.selected?];
-        match l.location {
-            Location::Archive(..) => {
-                item.entry?;
-            }
-            // GTA IV archives: every listed entry (removed ones are shown greyed out).
-            Location::Gta4(..) if item.mark != Some(Mark::Removed) => {}
-            // RDR2 archives: files and nested archives (folders are only paths).
-            Location::Rpf8(..) if item.kind != ItemKind::Dir => {}
-            _ => return None,
-        }
-        Some((browser::join(&l.vpath, &item.name), item.name.clone()))
+        let item = l.items.get(a.selected?)?;
+        Some((entry_vpath(l, item)?, item.name.clone()))
     })
+}
+
+/// Virtual paths and names of the entries an action on the selection works on: the marked ones, or the selected one.
+pub(crate) fn picked_entries() -> Vec<(String, String)> {
+    with_app(|a| {
+        let Some(l) = a.listing.as_ref() else { return Vec::new() };
+        let picked = marks::picked(a);
+        picked
+            .into_iter()
+            .filter_map(|i| l.items.get(i))
+            .filter_map(|it| Some((entry_vpath(l, it)?, it.name.clone())))
+            .collect()
+    })
+}
+
+/// The virtual path of an item that can be changed inside an archive listing.
+fn entry_vpath(l: &Listing, item: &Item) -> Option<String> {
+    match l.location {
+        Location::Archive(..) => {
+            item.entry?;
+        }
+        // GTA IV archives: every listed entry (removed ones are shown greyed out).
+        Location::Gta4(..) if item.mark != Some(Mark::Removed) => {}
+        // RDR2 archives: files and nested archives (folders are only paths).
+        Location::Rpf8(..) if item.kind != ItemKind::Dir => {}
+        _ => return None,
+    }
+    Some(browser::join(&l.vpath, &item.name))
 }
 
 /// The overlay folder of the current game: `mods`, or `update` for GTA IV.
@@ -124,7 +158,7 @@ pub(crate) fn overlay_note() -> Option<&'static str> {
 /// Shows the current write target in every window.
 pub(crate) fn show_write_target(ui: &AppWindow) {
     let game = with_app(|a| a.game_dir.clone());
-    ui.set_can_write_in_game(game.as_deref().is_some_and(openrage_app::gta4::is_gta4_dir));
+    ui.set_can_write_in_game(game.as_deref().is_some_and(install::can_write_in_game));
     ui.set_write_in_game(writes_in_game());
     editor::set_write_in_game(writes_in_game());
     history::refresh(ui);
@@ -189,6 +223,8 @@ pub(crate) fn prompt_accepted(ui: &AppWindow, text: &str) {
                 Some(text.to_owned()),
             );
         }
+        Some(Prompt::DiskRename { path }) => disk_edit::rename(ui, &path, text),
+        Some(Prompt::DiskFolder { dir }) => disk_edit::create_folder(ui, &dir, text),
         None => {}
     }
 }
@@ -239,18 +275,23 @@ pub(crate) fn run_archive_ops_to(
     else {
         return;
     };
-    let place = if matches!(dest, Some(install::Dest::Game { .. })) { "game" } else { write_folder() };
+    let dest = dest.unwrap_or_else(|| install::Dest::chosen(&game_dir));
+    let place = if matches!(dest, install::Dest::Game { .. }) { "game" } else { write_folder() };
     set_busy(ui, true, format!("Writing into the {place} folder…"));
+    copy_notice::show(ui, copy_notice::first_copies(&game_dir, ops.iter().map(|(v, _)| v.as_str()), dest));
+    let sounds = ops.iter().any(|(vpath, _)| browser::is_audio(vpath));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let dest = dest.unwrap_or_else(|| install::Dest::chosen(&game_dir));
         let result = apply_grouped(&game_dir, keys, ops, &description, dest);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             set_busy(&ui, false, String::new());
             match result {
                 Ok(applied) => {
                     show_applied(&ui, &current, select.as_deref());
+                    if sounds {
+                        sound_window::reload();
+                    }
                     ui.set_status(applied_message(&description, started, applied.created).into());
                 }
                 Err(e) => show_error(&ui, format!("{description} failed: {e:#}")),
@@ -284,7 +325,7 @@ fn apply_grouped(
 }
 
 /// After a change: the folder again with the mods overlay on, and `select` selected if it is there.
-fn show_applied(ui: &AppWindow, current: &str, select: Option<&str>) {
+pub(crate) fn show_applied(ui: &AppWindow, current: &str, select: Option<&str>) {
     with_app(|a| a.overlay = true);
     ui.set_mods_available(true);
     ui.set_mods_overlay(true);
@@ -310,6 +351,12 @@ fn applied_message(description: &str, started: Instant, created: bool) -> String
 }
 
 pub(crate) fn archive_import(ui: &AppWindow, dropped: Option<Vec<PathBuf>>) {
+    if dropped.is_none() && disk_edit::active() {
+        return disk_edit::import(ui);
+    }
+    if dropped.is_none() && audio_replace_ui::active() {
+        return audio_replace_ui::import(ui);
+    }
     let Some(dir) = with_app(|a| {
         let l = a.listing.as_ref()?;
         matches!(l.location, Location::Archive(..) | Location::Gta4(..) | Location::Rpf8(..)).then(|| l.vpath.clone())
@@ -317,15 +364,25 @@ pub(crate) fn archive_import(ui: &AppWindow, dropped: Option<Vec<PathBuf>>) {
         ui.set_status("Open a folder inside an archive to import files.".into());
         return;
     };
+    if let Some(files) = dropped {
+        return import_files(ui, dir, files);
+    }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let files = match dropped {
-            Some(f) => f,
-            None => match rfd::FileDialog::new().set_title("Import files into the archive").pick_files() {
-                Some(f) => f,
-                None => return,
-            },
-        };
+        let picked = rfd::FileDialog::new().set_title("Import files into the archive").pick_files();
+        let Some(files) = picked else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| import_files(&ui, dir, files));
+    });
+}
+
+/// Imports `files` into the archive folder `dir`; audio for a container is converted instead (see
+/// [`audio_replace_ui`]).
+fn import_files(ui: &AppWindow, dir: String, files: Vec<PathBuf>) {
+    if audio_replace_ui::dropped(ui, &drop_ui::collect(&files).files) {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
         let mut ops = Vec::new();
         let mut problems = Vec::new();
         for f in files.iter().filter(|f| f.is_file()) {
@@ -352,10 +409,22 @@ pub(crate) fn archive_import(ui: &AppWindow, dropped: Option<Vec<PathBuf>>) {
 }
 
 pub(crate) fn archive_replace(ui: &AppWindow) {
+    if disk_edit::active() {
+        return disk_edit::replace(ui);
+    }
+    if audio_replace_ui::active() {
+        return audio_replace_ui::replace_selected(ui);
+    }
     let Some((vpath, name)) = selected_entry() else { return };
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let Some(file) = rfd::FileDialog::new().set_title(format!("Replace {name}")).pick_file() else { return };
+        if audio_replace_ui::replaces_sounds(&name, &file) {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                audio_replace_ui::replace_entry(&ui, &vpath, &name, file);
+            });
+            return;
+        }
         let result = std::fs::read(&file);
         let _ = weak.upgrade_in_event_loop(move |ui| match result {
             Ok(data) => {
@@ -366,9 +435,23 @@ pub(crate) fn archive_replace(ui: &AppWindow) {
     });
 }
 
+/// Deletes the marked entries (or the selected one) as one change: one journal entry, undone at once.
 pub(crate) fn archive_delete(ui: &AppWindow) {
-    let Some((vpath, name)) = selected_entry() else { return };
-    run_archive_ops(ui, vec![(vpath, OpTarget::Op(Op::Remove))], format!("Deleted {name}"), None);
+    if audio_replace_ui::active() {
+        return audio_replace_ui::delete_selected(ui);
+    }
+    let Some((ops, description)) = delete_ops(picked_entries()) else { return };
+    run_archive_ops(ui, ops, description, None);
+}
+
+/// The operations deleting `entries` (virtual path, name) and what the change is called.
+pub(crate) fn delete_ops(entries: Vec<(String, String)>) -> Option<(Vec<(String, OpTarget)>, String)> {
+    let description = match entries.as_slice() {
+        [] => return None,
+        [(_, name)] => format!("Deleted {name}"),
+        many => format!("Deleted {} items", many.len()),
+    };
+    Some((entries.into_iter().map(|(vpath, _)| (vpath, OpTarget::Op(Op::Remove))).collect(), description))
 }
 
 /// Shows or hides the Undo button with the newest journal entry.
@@ -389,6 +472,7 @@ pub(crate) fn start_undo(ui: &AppWindow) {
         return;
     };
     set_busy(ui, true, "Undoing…".into());
+    ui.set_installed_notice(SharedString::new());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let result = install::undo_last(&game_dir);
@@ -411,6 +495,7 @@ pub(crate) fn start_undo(ui: &AppWindow) {
                 }
             }
             refresh_undo(&ui);
+            sound_window::reload();
             ui.set_status(msg.into());
         });
     });
@@ -427,25 +512,36 @@ pub(crate) enum TextureAction {
 /// result into the mods folder (in the background).
 pub(crate) fn edit_texture(ui: &AppWindow, action: TextureAction) {
     if texture_edit::read_only_textures() {
+        let loose = with_app(|a| a.listing.as_ref().is_some_and(browser::is_loose_textures));
         ui.set_status(
-            "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet.".into(),
+            if loose {
+                "Textures of loose files can be viewed and extracted, not changed yet."
+            } else {
+                "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet."
+            }
+            .into(),
         );
         return;
     }
-    let Some((game_dir, keys, ytd, selected)) = texture_edit::open_dictionary() else {
+    let Some(open) = texture_edit::open_dictionary() else {
         return;
     };
-    if action != TextureAction::Add && selected.is_none() {
+    if action != TextureAction::Add && open.3.is_none() {
         ui.set_status("Select a texture first.".into());
         return;
     }
     let weak = ui.as_weak();
+    let options = texture_edit::import_options(ui);
     std::thread::spawn(move || {
-        let Some(edit) = texture_edit::pick_edit(action, &selected, &weak) else {
+        let Some(edit) = texture_edit::pick_edit(action, &open, &options, &weak) else {
             return;
         };
-        let _ = weak.upgrade_in_event_loop(|ui| {
-            set_busy(&ui, true, format!("Writing the changed dictionary into the {} folder…", write_folder()))
+        let (game_dir, keys, ytd, _) = open;
+        let owner = browser::texture_owner(&ytd).to_owned();
+        let copies = copy_notice::first_copies(&game_dir, [owner.as_str()], install::Dest::chosen(&game_dir));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            set_busy(&ui, true, format!("Writing the changed dictionary into the {} folder…", write_folder()));
+            copy_notice::show(&ui, copies);
         });
         let started = Instant::now();
         let result = openrage_app::textures::edit_textures(&game_dir, keys, browser::texture_owner(&ytd), &[edit]);

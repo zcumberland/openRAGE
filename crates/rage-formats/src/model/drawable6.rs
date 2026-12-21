@@ -39,7 +39,7 @@
 //! - What shades a vertex (part 24): how much of the sky it sees (red) and how
 //!   much of what is put on the base shows (alpha).
 //!
-//! The index buffer is cut into *clusters* of up to 128 vertices and 256
+//! The index buffer is cut into *clusters* of up to 128 vertices and 128
 //! triangles: a list of the vertices each cluster uses, and triangles as
 //! three 7-bit numbers into its cluster's list.
 //!
@@ -101,16 +101,17 @@ const WEIGHTS: [usize; 2] = [16, 17];
 const BONES: [usize; 2] = [20, 21];
 const TEXCOORD: usize = 28;
 const COLOUR: usize = 24;
+/// Terrain: how much of its first three layers shows, the rest the fourth (see [`Mesh::layer_weights`]).
+const LAYER_MIX: usize = 25;
 /// Most bones a skeleton has.
 const MAX_BONES: usize = 4096;
 
 /// The parameters of shaders that hold the base colour, the best first: the
-/// ground's colours seen from above (terrain: the only one of its colour
-/// textures that runs along the first texture coordinates, which say where
-/// a place is in its region; the others are laid by where it is in the
-/// world), `diffusetex`, `diffusetexture`, and the first layer of the layered
-/// ones (`lyr0diffusetex`, `diffusetexture_layer0`). Other textures of a
-/// shader (normals, specular, masks) are not colours and must not stand in.
+/// tint of terrain (`tinttexture`; terrain with all four of its layers takes
+/// the first of them, see [`base_colour`]), `diffusetex`, `diffusetexture`,
+/// and the first layer of the layered ones (`lyr0diffusetex`,
+/// `diffusetexture_layer0`). Other textures of a shader (normals, specular,
+/// masks) are not colours and must not stand in.
 const BASE_COLOUR: [u32; 5] = [GROUND_COLOUR, 0xC8E8_C282, 0x2D14_F172, 0x3463_94EA, 0xCE7B_968E];
 const GROUND_COLOUR: u32 = crate::drawable::param::GROUND[2];
 /// The shader of terrain seen from some way off, and the parameter of its
@@ -121,17 +122,46 @@ const TERRAIN_AFAR: (u32, u32) = (0x3187_3A26, 0x0DF4_7048);
 /// The texture a shader's base colour comes from, among those it binds.
 fn base_colour(shader: u32, bound: &[(u32, u64)]) -> Option<&(u32, u64)> {
     let named = |wanted: &u32| bound.iter().find(|(name, _)| name == wanted);
+    // Terrain in four layers: its first layer (the tint over it is no colour of its own).
+    if terrain_atlas(bound).is_some() {
+        return named(&crate::drawable::param::TERRAIN_LAYERS[0]);
+    }
     let afar = (shader == TERRAIN_AFAR.0).then_some(&TERRAIN_AFAR.1).and_then(named);
     afar.or_else(|| BASE_COLOUR.iter().find_map(named))
 }
 
-/// The colours repeated over ground in layers.
-fn ground_detail(bound: &[(u32, u64)]) -> Option<(u32, String)> {
-    let named = |wanted: u32| bound.iter().find(|b| b.0 == wanted);
-    let [mix, layer, _] = crate::drawable::param::GROUND;
-    named(mix)?;
-    let (_, key) = named(layer)?;
-    Some((crate::drawable::param::GROUND_DETAIL_TEX, texture_name(*key)))
+/// Terrain in four layers: the picture of its layers side by side, when it
+/// binds how they mix and all four.
+fn terrain_atlas(bound: &[(u32, u64)]) -> Option<(u32, String)> {
+    use crate::drawable::param::{LOOKUP_TEX, TERRAIN_ATLAS, TERRAIN_LAYERS};
+    let key = |wanted: u32| bound.iter().find(|b| b.0 == wanted).map(|b| texture_name(b.1));
+    key(LOOKUP_TEX)?;
+    let [a, b, c, d] = TERRAIN_LAYERS.map(key);
+    let layers = [a?, b?, c?, d?];
+    Some((TERRAIN_ATLAS, crate::drawable::terrain_atlas_name(layers.each_ref().map(String::as_str))))
+}
+
+/// The parameter of terrain in four layers that says how often they repeat
+/// along the first UV set (its first value; the name is not known).
+const TERRAIN_REPEATS: u32 = 0x4344_d2cc;
+
+/// How much of each of its four layers terrain shows by a second vertex
+/// colour: red, green and blue the first three, the rest the fourth; together one.
+fn layer_weights(colour: &[u8; 4]) -> [f32; 4] {
+    let [r, g, b] = [colour[0], colour[1], colour[2]].map(|v| f32::from(v) / 255.0);
+    let w = [r, g, b, (1.0 - r - g - b).max(0.0)];
+    let total: f32 = w.iter().sum();
+    if total > 0.0 { w.map(|v| v / total) } else { [1.0, 0.0, 0.0, 0.0] }
+}
+
+/// Only terrain mixes layers by its vertex colours; other meshes' second
+/// colours mean something else and are left out.
+fn keep_layer_mix(shaders: &[Shader], meshes: &mut [Mesh]) {
+    for mesh in meshes {
+        if shaders.get(usize::from(mesh.shader)).is_none_or(|s| s.terrain().is_none()) {
+            mesh.layer_weights = Vec::new();
+        }
+    }
 }
 
 /// The name a texture of the pools goes by in a model: its key.
@@ -317,10 +347,13 @@ impl<'a> Reader<'a> {
         for m in 0..models {
             self.model(self.s(list + m * 8, 56)?, skeleton.as_ref(), &mut meshes)?;
         }
+        let shaders = self.shaders(at).unwrap_or_default();
+        self.repeat_terrain_layers(at, &shaders, &mut meshes);
+        keep_layer_mix(&shaders, &mut meshes);
         Ok(Drawable {
             name,
             meshes,
-            shaders: self.shaders(at).unwrap_or_default(),
+            shaders,
             textures: None,
             bounds_min: bounds(48)?,
             bounds_max: bounds(64)?,
@@ -389,6 +422,54 @@ impl<'a> Reader<'a> {
         Some((0..parameters).filter_map(key).collect())
     }
 
+    /// A number a shader holds: the four values of the parameter `name`
+    /// (fewer filled for smaller ones), if it has it.
+    fn number(&self, shader: usize, name: u32) -> Option<[f32; 4]> {
+        let info = self.s(shader + 32, 8).ok()?;
+        let parameters = usize::from(self.sys[info + 4]);
+        let data = (0..parameters).find_map(|p| {
+            let at = info + 8 + p * 8;
+            (self.sys.u32_at(at)? == name).then(|| self.sys.u32_at(at + 4)).flatten()
+        })?;
+        // Numbers: the lowest two bits set, then which buffer, where in it and how large.
+        if data & 3 != 3 {
+            return None;
+        }
+        let (buffer, offset, size) = ((data >> 2 & 1) as usize, (data >> 8 & 0xfff) as usize, (data >> 20) as usize);
+        let buffers = self.s(shader + 8, 16).ok()?;
+        let values = self.s(buffers + buffer * 8, offset + size.clamp(4, 16)).ok()?;
+        let mut out = [0.0; 4];
+        for (k, value) in out.iter_mut().enumerate().take(size.clamp(4, 16) / 4) {
+            *value = f32::from_bits(self.sys.u32_at(values + offset + k * 4)?);
+        }
+        Some(out)
+    }
+
+    /// Terrain in four layers repeats them along the first UV set times two
+    /// numbers of its shader, one for each direction: the meshes get their
+    /// first UV set multiplied by them, so the layers repeat along it as it is.
+    fn repeat_terrain_layers(&self, drawable: usize, shaders: &[Shader], meshes: &mut [Mesh]) {
+        let Some(list) = self.s(drawable + 16, 64).ok().and_then(|group| self.s(group + 16, shaders.len() * 8).ok())
+        else {
+            return;
+        };
+        let repeats: Vec<Option<[f32; 2]>> = (0..shaders.len())
+            .map(|i| {
+                shaders[i].terrain()?;
+                let shader = self.s(list + i * 8, 64).ok()?;
+                // Two numbers, one for each direction: roads repeat more along than across.
+                let [u, v, ..] = self.number(shader, TERRAIN_REPEATS)?;
+                let fits = |times: f32| times.is_finite() && times > 0.0 && times < 4096.0;
+                (fits(u) && fits(v)).then_some([u, v])
+            })
+            .collect();
+        for mesh in meshes {
+            if let Some(Some([u, v])) = repeats.get(usize::from(mesh.shader)) {
+                mesh.uvs.iter_mut().for_each(|uv| *uv = [uv[0] * u, uv[1] * v]);
+            }
+        }
+    }
+
     /// The shaders of a drawable, by their name hashes, each with the
     /// texture of its base colour: named by its key in the texture pools
     /// (16 hexadecimal digits).
@@ -413,9 +494,9 @@ impl<'a> Reader<'a> {
                 // Only one can go by the base colour's name.
                 let others = bound.iter().filter(|b| Some(*b) != base && b.0 != crate::drawable::param::DIFFUSE_TEX);
                 samplers.extend(others.map(|(name, key)| (*name, texture_name(*key))));
-                samplers.extend(ground_detail(&bound));
+                samplers.extend(terrain_atlas(&bound));
                 let textures = base.map(|(_, key)| texture_name(*key)).into_iter().collect();
-                Ok(Shader { name_hash, textures, samplers })
+                Ok(Shader { name_hash, textures, samplers, ..Default::default() })
             })
             .collect()
     }
@@ -446,10 +527,22 @@ impl<'a> Reader<'a> {
         let (uvs, uvs1) = (vertex_data.coordinates(TEXCOORD), vertex_data.coordinates(TEXCOORD + 1));
         let (bone_indices, bone_weights) = vertex_data.skinning(bones);
         let shading = vertex_data.shading();
+        let layer_weights = vertex_data.layer_mix();
 
         let indices = self.indices(geometry, vertices)?;
         let normals = smooth_normals(&positions, &indices);
-        Ok(Mesh { positions, normals, uvs, uvs1, shading, indices, bone_indices, bone_weights, ..Default::default() })
+        Ok(Mesh {
+            positions,
+            normals,
+            uvs,
+            uvs1,
+            layer_weights,
+            shading,
+            indices,
+            bone_indices,
+            bone_weights,
+            ..Default::default()
+        })
     }
 }
 
@@ -589,6 +682,12 @@ impl<'a> VertexData<'a> {
     fn shading(&self) -> Vec<[u8; 4]> {
         self.bytes(COLOUR, 4, 28).map(|all| all.as_chunks::<4>().0.to_vec()).unwrap_or_default()
     }
+
+    /// How much of each layer of terrain shows, by the second vertex colour.
+    fn layer_mix(&self) -> Vec<[f32; 4]> {
+        let all = self.bytes(LAYER_MIX, 4, 28).unwrap_or_default();
+        all.as_chunks::<4>().0.iter().map(layer_weights).collect()
+    }
 }
 
 /// The flag of an index buffer with 16-bit vertex references.
@@ -615,12 +714,19 @@ impl<'a> ClusterBuffer<'a> {
         let flags = index_word(index, 0)?;
         let cluster_count = (flags & if flags & 0x4000_0000 != 0 { 0xFFFF } else { 0x7FFF_FFFF }) as usize;
         let (triangles, refs) = (index_word(index, 4)? as usize, index_word(index, 8)? as usize);
-        if !(1..=2048).contains(&cluster_count) || !(1..=65535).contains(&triangles) || !(1..=65535).contains(&refs) {
+        let wide = flags & REFS_16_BIT == 0;
+        if cluster_count == 0 || triangles == 0 || refs == 0 {
             return Err(bad("impossible counts in an index buffer"));
         }
-        let wide = flags & REFS_16_BIT == 0;
-        let triangles_at = 12 + cluster_count * 16;
-        let refs_at = triangles_at + triangles * 4;
+        // The counts are 32 bits; the clusters and triangles have to fit in the buffer.
+        let triangles_at = cluster_count.checked_mul(16).and_then(|n| n.checked_add(12));
+        let refs_at = triangles_at.and_then(|at| at.checked_add(triangles.checked_mul(4)?));
+        let (Some(triangles_at), Some(refs_at)) = (triangles_at, refs_at) else {
+            return Err(bad("impossible counts in an index buffer"));
+        };
+        if refs_at > index.len() || refs > index.len() {
+            return Err(bad("an index buffer that is cut off"));
+        }
         Ok(Self { index, vertices, cluster_count, triangles, refs, wide, triangles_at, refs_at })
     }
 
@@ -650,31 +756,44 @@ impl<'a> ClusterBuffer<'a> {
         Ok(())
     }
 
-    fn read_cluster(&self, cluster: usize, out: &mut Vec<u32>) -> Result<(), ModelError> {
+    /// Reads cluster `cluster`; `next` is where the clusters before it end (references, triangles) and
+    /// becomes where this one ends.
+    fn read_cluster(&self, cluster: usize, next: &mut (usize, usize), out: &mut Vec<u32>) -> Result<(), ModelError> {
         let (counts, starts) = (self.word(12 + cluster * 16)?, self.word(16 + cluster * 16)?);
-        let (own_refs, own_triangles) = ((counts & 127) as usize + 1, (counts >> 7 & 255) as usize + 1);
-        let (first_ref, first_triangle) = ((starts & 0xFFFF) as usize, (starts >> 16) as usize);
+        // Bits 14 and 15 are flags, not part of the triangle count.
+        let (own_refs, own_triangles) = ((counts & 127) as usize + 1, (counts >> 7 & 127) as usize + 1);
+        let first_ref = unwrap_16(starts & 0xFFFF, next.0);
+        let first_triangle = unwrap_16(starts >> 16, next.1);
         if first_ref + own_refs > self.refs || first_triangle + own_triangles > self.triangles {
             return Err(bad("a cluster outside its buffer"));
         }
         for t in first_triangle..first_triangle + own_triangles {
             self.read_triangle(self.word(self.triangles_at + t * 4)?, first_ref, own_refs, out)?;
         }
+        *next = (first_ref + own_refs, first_triangle + own_triangles);
         Ok(())
     }
 }
 
+/// A start a cluster keeps in 16 bits: the first place from `after` on whose lower 16 bits are `low`.
+/// The clusters follow each other, so a buffer with more than 65,535 references or triangles counts on.
+fn unwrap_16(low: u32, after: usize) -> usize {
+    let start = (after & !0xFFFF) | low as usize;
+    if start < after { start + 0x1_0000 } else { start }
+}
+
 /// The triangles of an index buffer: a word of flags and the cluster count,
 /// the triangle count, the count of vertex references; 16 bytes per cluster
-/// (vertices and triangles minus one in 7 and 8 bits, then where its
-/// references and triangles start); a word per triangle (three 7-bit numbers
-/// into the cluster's references, the cluster from bit 21); the references
-/// (16 bits each if the top flag is set, else 32).
+/// (vertices and triangles minus one in 7 bits each, two flag bits, a radius,
+/// then the lower 16 bits of where its references and triangles start); a word
+/// per triangle (three 7-bit numbers into the cluster's references, the cluster
+/// from bit 21); the references (16 bits each if the top flag is set, else 32).
 fn clusters(index: &[u8], vertices: usize) -> Result<Vec<u32>, ModelError> {
     let buffer = ClusterBuffer::parse(index, vertices)?;
     let mut out = Vec::with_capacity(buffer.triangles * 3);
+    let mut next = (0, 0);
     for cluster in 0..buffer.cluster_count {
-        buffer.read_cluster(cluster, &mut out)?;
+        buffer.read_cluster(cluster, &mut next, &mut out)?;
     }
     if out.len() != buffer.triangles * 3 {
         return Err(bad("clusters that do not add up to the triangle count"));

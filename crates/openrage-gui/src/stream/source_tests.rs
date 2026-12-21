@@ -17,6 +17,8 @@ struct Line {
     radius: f32,
     unreadable: HashSet<u32>,
     loads: Arc<Mutex<Vec<Vec<u32>>>>,
+    /// The levels of detail it was told to show.
+    levels: Arc<Mutex<Vec<Levels>>>,
     /// Set when the thread that owns it has ended.
     ended: Arc<AtomicBool>,
 }
@@ -28,6 +30,7 @@ impl Line {
             radius: 100.0,
             unreadable: HashSet::new(),
             loads: Arc::default(),
+            levels: Arc::default(),
             ended: Arc::default(),
         }
     }
@@ -63,6 +66,10 @@ impl Source for Line {
     fn load(&self, models: &[u32]) -> Vec<(u32, Arc<ModelPreview>)> {
         self.loads.lock().unwrap().push(models.to_vec());
         models.iter().filter(|m| !self.unreadable.contains(m)).map(|m| (*m, plain_preview())).collect()
+    }
+
+    fn set_levels(&mut self, levels: Levels) {
+        self.levels.lock().unwrap().push(levels);
     }
 }
 
@@ -165,6 +172,23 @@ fn a_stream_loads_around_the_camera_and_ends_when_dropped() {
     assert_eq!(loads.lock().unwrap().iter().filter(|l| !l.is_empty()).count(), 2);
     drop(stream);
     wait_until(&ended);
+}
+
+#[test]
+fn other_levels_of_detail_reach_the_source_and_ask_again_from_the_same_place() {
+    let line = Line::new(&[(1, 10.0)]);
+    let levels = Arc::clone(&line.levels);
+    let (tx, pictures) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let mut stream =
+        Stream::start(line, HashMap::new(), move |drawn, more| tx.lock().unwrap().send((drawn.len(), more)).is_ok());
+    stream.set_levels(Levels::StandIns);
+    stream.look_from([0.0; 3], 1.0);
+    assert_eq!(next_picture(&pictures), (0, true));
+    assert_eq!(next_picture(&pictures), (1, false));
+    stream.set_levels(Levels::Detail);
+    assert_eq!(next_picture(&pictures), (1, false), "a new round without the camera moving");
+    assert_eq!(*levels.lock().unwrap(), [Levels::StandIns, Levels::Detail]);
 }
 
 #[test]
@@ -283,4 +307,116 @@ fn the_map_is_asked_again_only_from_a_new_place() {
     assert!(plan.draw.is_empty(), "nothing stands there");
     let again = a.plan(&from(0.0), &|_| false, &|_| false);
     assert_eq!(again.wanted, [0], "a model keeps its number");
+}
+
+#[test]
+fn around_the_camera_what_left_the_picture_stays_until_its_replacement_is_loaded() {
+    let (mut a, _) = around(&[("lod", -260.0), ("detail", 150.0)]);
+    a.plan(&from(-140.0), &|_| false, &|_| false);
+    let lod = a.numbers["lod"];
+    let settled = a.plan(&from(-140.0), &|m| m == lod, &|_| false);
+    assert!(settled.wanted.is_empty() && settled.draw.contains_key(&lod));
+    // A step on: the detail comes in and the stand-in goes, but the detail is not loaded yet.
+    let waiting = a.plan(&from(-50.0), &|m| m == lod, &|_| false);
+    let detail = a.numbers["detail"];
+    assert_eq!((waiting.wanted, waiting.draw.contains_key(&lod)), (vec![detail], true));
+    let replaced = a.plan(&from(-50.0), &|_| true, &|_| false);
+    assert!(replaced.wanted.is_empty());
+    assert_eq!(replaced.draw.keys().collect::<Vec<_>>(), [&detail], "the stand-in goes once the detail is there");
+    // Far away, nothing of the old picture is held.
+    let away = a.plan(&from(900.0), &|m| m == detail, &|_| false);
+    assert!(away.draw.is_empty());
+}
+
+mod linked {
+    use super::super::around::{Object, linked_draw};
+    use super::*;
+
+    /// Houses 1 and 2 that stand-in 10 handed over to, and stand-in 11 that took over from houses 3 and 4
+    /// (in `others`: 10 at 0, 3 and 4 at 1 and 2, 11 at 3).
+    fn town() -> (Vec<Object>, Vec<(u32, Mat4)>) {
+        let others =
+            vec![(10, at(0.0, 0.0, 0.0)), (3, at(3.0, 0.0, 0.0)), (4, at(4.0, 0.0, 0.0)), (11, at(9.0, 0.0, 0.0))];
+        let objects = vec![
+            Object::new(1, at(1.0, 0.0, 0.0), Some(0), Vec::new()),
+            Object::new(2, at(2.0, 0.0, 0.0), Some(0), Vec::new()),
+            Object::new(11, at(9.0, 0.0, 0.0), None, vec![1, 2]),
+        ];
+        (objects, others)
+    }
+
+    fn drawn(loaded: &[u32], failed: &[u32]) -> Vec<u32> {
+        let (objects, others) = town();
+        let mut models: Vec<u32> =
+            linked_draw(&objects, &others, &|m| loaded.contains(&m), &|m| failed.contains(&m)).into_keys().collect();
+        models.sort_unstable();
+        models
+    }
+
+    #[test]
+    fn a_stand_in_that_handed_over_stays_until_all_it_handed_over_to_is_loaded() {
+        assert_eq!(drawn(&[10, 1, 11], &[]), [10, 11], "house 2 is still loading");
+        assert_eq!(drawn(&[10, 1, 2, 11], &[]), [1, 2, 11], "both houses are there");
+    }
+
+    #[test]
+    fn what_cannot_be_loaded_does_not_hold_the_stand_in_back() {
+        assert_eq!(drawn(&[10, 1, 11], &[2]), [1, 11]);
+    }
+
+    #[test]
+    fn without_the_stand_in_loaded_what_is_loaded_of_the_finer_ones_is_drawn() {
+        assert_eq!(drawn(&[1, 11], &[]), [1, 11]);
+    }
+
+    #[test]
+    fn a_stand_in_still_loading_leaves_the_finer_ones_it_took_over_from() {
+        assert_eq!(drawn(&[1, 2, 3, 4], &[]), [1, 2, 3, 4]);
+        assert_eq!(drawn(&[1, 2, 3], &[11]), [1, 2], "one that cannot be loaded leaves them");
+    }
+
+    /// A map whose stand-in hands over to the house 200 m east of it once the camera is
+    /// within 100 m of it.
+    struct Handing;
+
+    impl NearField for Handing {
+        fn objects_near(&mut self, _: [f32; 3], _: f32) -> Vec<(String, Mat4)> {
+            Vec::new()
+        }
+
+        fn sight(&mut self, centre: [f32; 3], _: f32) -> openrage_app::world::Sight {
+            use openrage_app::world::{Seen, Sight};
+            let (lod, house) = (("lod".to_owned(), at(200.0, 0.0, 0.0)), ("house".to_owned(), at(200.0, 0.0, 0.0)));
+            let close = (centre[0] - 200.0).abs() < 100.0;
+            let objects = if close {
+                vec![Seen { after: Some(0), ..Seen::alone(house.0.clone(), house.1, None) }]
+            } else {
+                vec![Seen { finer: vec![0], ..Seen::alone(lod.0.clone(), lod.1, Some(100.0)) }]
+            };
+            let others = vec![if close { lod } else { house }];
+            Sight { objects, others, linked: true }
+        }
+
+        fn load(&self, _: &[String]) -> Vec<(String, LoadedModel)> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn flying_by_the_picture_never_loses_what_was_there() {
+        let mut a = Around::new(Box::new(Handing), 200.0);
+        a.plan(&from(0.0), &|_| false, &|_| false);
+        let lod = a.numbers["lod"];
+        let far = a.plan(&from(0.0), &|m| m == lod, &|_| false);
+        assert!(far.draw.contains_key(&lod));
+        // Closer: the house is wanted, the stand-in stays meanwhile, however far the camera came.
+        let near = a.plan(&from(150.0), &|m| m == lod, &|_| false);
+        let house = a.numbers["house"];
+        assert_eq!((near.wanted, near.draw.keys().collect::<Vec<_>>()), (vec![house], vec![&lod]));
+        let there = a.plan(&from(150.0), &|_| true, &|_| false);
+        assert_eq!(there.draw.keys().collect::<Vec<_>>(), [&house]);
+        // Away again, with the stand-in gone from memory: the house stays until it is back.
+        let back = a.plan(&from(0.0), &|m| m == house, &|_| false);
+        assert_eq!((back.wanted, back.draw.keys().collect::<Vec<_>>()), (vec![lod], vec![&house]));
+    }
 }

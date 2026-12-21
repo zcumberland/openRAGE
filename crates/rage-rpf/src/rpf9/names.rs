@@ -254,6 +254,11 @@ pub fn numbered(type_id: u8, part: u32, try_name: &mut dyn FnMut(&str)) {
             let name = if type_id == 104 { "moverdeepsurfacetype" } else { "minmaxheight" };
             (0..100).for_each(|y| try_name(&format!("{name}/tile_{part}_{y}")));
         }
+        2 | 15 if part < terrain::CELL_ROWS => terrain::model_names(part, false, try_name),
+        4 | 16 => {
+            terrain::model_names(part, true, try_name);
+            terrain::minimap_names(part, try_name);
+        }
         6 if part < 80 => {
             let row = format!("{}{:02}", if part < 40 { 'n' } else { 's' }, part % 40);
             for column in 0..80 {
@@ -268,6 +273,12 @@ pub fn numbered(type_id: u8, part: u32, try_name: &mut dyn FnMut(&str)) {
 /// Number of parts of [`numbered`]: more than the world has cells one way.
 pub const GRID_PARTS: u32 = 512;
 
+/// Calls `try_name` with the names of the textures of the terrain in one row
+/// of cells (`part` below [`terrain::CELL_ROWS`]), the names of pool keys.
+pub fn terrain_textures(part: u32, try_name: &mut dyn FnMut(&str)) {
+    terrain::texture_names(part, try_name);
+}
+
 /// The texts in a file's data that may be paths or names of files.
 pub fn tokens(data: &[u8]) -> Vec<String> {
     let belongs = |b: &u8| b.is_ascii_alphanumeric() || b"_/\\.-#@+$:".contains(b);
@@ -276,6 +287,44 @@ pub fn tokens(data: &[u8]) -> Vec<String> {
         .filter(|t| (3..=255).contains(&t.len()) && t.iter().any(u8::is_ascii_alphabetic))
         .map(|t| String::from_utf8_lossy(t).replace('\\', "/"))
         .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// How the game's mount manifests start: the setup of a content pack
+/// (`setup2.xml`), its list of change sets (`content.xml`) and a change set
+/// (`changesets/*.meta`).
+const MANIFESTS: [&str; 3] = ["<SSetupData", "<CDataFileMgr__ContentDef", "<CDataFileMgr__ContentChangeSetDef"];
+/// The elements of a manifest that hold the path of a file.
+const MANIFEST_PATHS: [&str; 3] = ["filename", "loadPath", "datFile"];
+
+/// The paths of the files a mount manifest lists; none for other data.
+/// A macro in front (`$(root)/`, `$(target)/`, `$(common)/`) is dropped, a
+/// mount (`platform:/`) is kept. Like all texts, a path is a candidate: it
+/// names an entry only when it has the entry's hashes.
+pub fn manifest_paths(data: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(data);
+    if !MANIFESTS.iter().any(|root| text.contains(root)) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for element in MANIFEST_PATHS {
+        let (open, close) = (format!("<{element}>"), format!("</{element}>"));
+        let mut rest = &*text;
+        while let Some((_, after)) = rest.split_once(&open) {
+            let Some((value, after)) = after.split_once(&close) else { break };
+            let path = value.trim().replace('\\', "/");
+            let path = match path.strip_prefix("$(").and_then(|macro_on| macro_on.split_once(")/")) {
+                Some((name, below)) if !name.contains('/') => below.to_owned(),
+                _ => path,
+            };
+            if !path.is_empty() && !path.contains(['<', '$']) {
+                found.push(path);
+            }
+            rest = after;
+        }
+    }
     found.sort_unstable();
     found.dedup();
     found
@@ -489,3 +538,4 @@ mod tests {
 
 #[cfg(test)]
 mod more_tests;
+pub mod terrain;
