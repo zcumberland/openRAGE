@@ -112,12 +112,30 @@ pub struct Flags {
     pub geometry: bool,
     pub bounds: bool,
     pub skeleton: bool,
+    /// Studio light instead of the headlight, and how the surfaces are shown.
+    pub studio: bool,
+    pub shading: crate::gpu::Shading,
 }
 
 impl Flags {
     /// Nothing special: the model is just shown.
     pub fn plain(self) -> bool {
-        !self.edges && !self.points && self.geometry && !self.bounds && !self.skeleton
+        let lines = self.edges || self.points || self.bounds || self.skeleton;
+        !lines && self.geometry && !self.studio && self.shading == crate::gpu::Shading::Lit
+    }
+}
+
+/// The viewer's shadings in the order of its buttons: the first is studio light
+/// (textures under studio lamps), the rest a [`crate::gpu::Shading`] under the headlight.
+pub fn shading(index: i32) -> (bool, crate::gpu::Shading) {
+    use crate::gpu::Shading;
+    match index {
+        1 => (true, Shading::Lit),
+        2 => (false, Shading::Unlit),
+        3 => (false, Shading::Clay),
+        4 => (false, Shading::Normals),
+        5 => (false, Shading::Uv),
+        _ => (false, Shading::Lit),
     }
 }
 
@@ -218,7 +236,7 @@ pub fn render_image(
 ) -> Option<(slint::Image, slint::ModelRc<crate::GizmoAxis>)> {
     let Shot { skin, grid, size: (w, h) } = shot;
     let mut look = model.look.read().ok()?.clone();
-    let (lo, hi) = openrage_app::render::bounds(&model.loaded, &look.parts)?;
+    let (lo, hi) = crate::model_ui::standing_bounds(&model.loaded, &look.parts)?;
     let camera = camera(lo, hi);
     let lines = if grid { crate::grid::lines(lo, hi) } else { Vec::new() };
     let meshes = openrage_app::render::posed_meshes(&model.loaded, &look, skin);
@@ -228,7 +246,14 @@ pub fn render_image(
     }
     let bounds_look = collision.filter(|_| flags.bounds).and_then(|c| Some((c, c.look.read().ok()?.clone())));
     let extra = bounds_look.as_ref().map(|(c, l)| (*c, l));
-    let extras = crate::gpu::Extras { lines: &lines, overlay: &overlay, collision: extra, size: (w as u32, h as u32) };
+    let extras = crate::gpu::Extras {
+        lines: &lines,
+        overlay: &overlay,
+        collision: extra,
+        size: (w as u32, h as u32),
+        studio: flags.studio,
+        shading: flags.shading,
+    };
     let img = crate::gpu::render_with(model, &look, &camera, skin, &extras)?;
     Some((img, crate::gizmo_axes(&camera)))
 }
@@ -246,8 +271,10 @@ fn lifted_overlay(
         overlay.extend(skeleton_lines(skeleton));
     }
     let lift = camera.radius * LIFT;
+    let standing = model.loaded.standing();
     for v in &mut overlay {
-        v.pos = std::array::from_fn(|k| v.pos[k] - camera.forward[k] * lift);
+        let pos = rage_formats::math::transform_point(&standing, v.pos);
+        v.pos = std::array::from_fn(|k| pos[k] - camera.forward[k] * lift);
     }
     overlay
 }

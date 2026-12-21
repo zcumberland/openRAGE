@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use openrage_app::gta6_world::{Close, Loaded, Lod, Quality};
 use openrage_app::models::Look;
 use openrage_app::render;
+use openrage_app::world::Levels;
 use rage_formats::math::Mat4;
 use rayon::prelude::*;
 
@@ -40,6 +41,8 @@ pub struct Plan {
     pub wanted: Vec<u32>,
     /// There is more to read before all is known.
     pub more: bool,
+    /// GTA VI: the level of detail each drawn model is placed as.
+    pub levels: HashMap<u32, u8>,
 }
 
 /// What a stream shows around the camera: GTA VI's levels of detail
@@ -65,11 +68,22 @@ pub trait Source: Send {
     fn load_better(&self, _models: &[u32]) -> Vec<(u32, Arc<ModelPreview>)> {
         Vec::new()
     }
+    /// Which levels of detail to show from the next round on.
+    fn set_levels(&mut self, _levels: Levels) {}
+    /// Whether the decal shader of RDR2's wet mud means wet ground here
+    /// (GTA VI draws coloured dirt with it).
+    fn wet_tracks(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Default)]
 struct Wish {
     from: Option<From>,
+    /// Other levels of detail to show, when they were changed.
+    levels: Option<Levels>,
+    /// Whether to tint models by their level of detail, when that was changed.
+    level_colours: Option<bool>,
     stop: bool,
 }
 
@@ -125,6 +139,21 @@ impl Stream {
             self.look_from(eye, range);
         }
     }
+
+    /// Shows other levels of detail from the next round on.
+    pub fn set_levels(&mut self, levels: Levels) {
+        self.wish.0.lock().unwrap_or_else(|e| e.into_inner()).levels = Some(levels);
+        self.look_again();
+    }
+}
+
+impl Stream {
+    /// Tints the models by the level of detail they are placed as, or not,
+    /// from the next round on: for finding mistakes in the levels.
+    pub fn set_level_colours(&mut self, on: bool) {
+        self.wish.0.lock().unwrap_or_else(|e| e.into_inner()).level_colours = Some(on);
+        self.look_again();
+    }
 }
 
 impl Drop for Stream {
@@ -146,23 +175,51 @@ struct Kept {
     best: bool,
 }
 
-/// How a model looks in a scene: with water and lamps told from the rest.
-pub fn scene_look(preview: &ModelPreview) -> Look {
+/// How a model looks in a scene: with water, lamps and wet ground told from
+/// the rest; `wet_tracks` where the game's decals of wet mud mean that (RDR2).
+pub fn scene_look(preview: &ModelPreview, wet_tracks: bool) -> Look {
     let mut look = preview.loaded.default_look();
-    let is_water = preview.name.to_ascii_lowercase().contains("water");
+    let name = preview.name.to_ascii_lowercase();
+    // GTA VI: boxes marking where water plants grow, which the game does not draw.
+    let volume = name.contains("waterveg");
+    // Named as water, but a prop: a crate of water bottles, a water cooler.
+    let water = name.contains("water") && !volume && !name.starts_with("prop_");
+    let kind = ModelKind { water, volume, wet_tracks };
     for (slot, l) in preview.loaded.materials.iter().zip(look.materials.iter_mut()) {
-        let shader = rage_formats::names::value(slot.name_hash);
-        if shader.starts_with("water") || (!slot.textured && is_water) {
-            l.tint = [0.16, 0.3, 0.36, crate::gpu::WATER];
-        } else if !slot.textured {
-            // A colour the game computes; what lies on others would hide them.
-            l.visible = !shader.contains("decal");
-            l.tint = [0.45, 0.45, 0.44, 1.0];
-        } else if shader.contains("emissive") {
-            l.tint[3] = crate::gpu::LAMP;
-        }
+        material_look(slot, l, &kind);
     }
     look
+}
+
+/// What a model's name and its game say about how its materials look.
+struct ModelKind {
+    /// Named as water: untextured materials are water.
+    water: bool,
+    /// Marks where water plants grow: untextured materials are not drawn.
+    volume: bool,
+    wet_tracks: bool,
+}
+
+/// How one material of a model looks in a scene.
+fn material_look(
+    slot: &openrage_app::models::MaterialSlot,
+    l: &mut openrage_app::models::MaterialLook,
+    kind: &ModelKind,
+) {
+    let shader = rage_formats::names::value(slot.name_hash);
+    if kind.volume && !slot.textured {
+        l.visible = false;
+    } else if shader.starts_with("water") || (!slot.textured && kind.water) {
+        l.tint = [0.16, 0.3, 0.36, crate::gpu::WATER];
+    } else if !slot.textured {
+        // A colour the game computes; what lies on others would hide them.
+        l.visible = !shader.contains("decal");
+        l.tint = [0.45, 0.45, 0.44, 1.0];
+    } else if shader.contains("emissive") {
+        l.tint[3] = crate::gpu::LAMP;
+    } else if kind.wet_tracks && rage_formats::shaders::is_wetness(slot.name_hash) {
+        l.tint[3] = crate::gpu::WET;
+    }
 }
 
 /// Whether a placement is near the camera.
@@ -184,13 +241,14 @@ pub fn ready(loaded: Vec<Loaded>) -> Vec<(u32, Arc<ModelPreview>)> {
     keys.into_iter().zip(previews).collect()
 }
 
-fn kept(preview: Arc<ModelPreview>, far: bool) -> Kept {
-    Kept { look: scene_look(&preview), preview, drawn: 0, far, best: false }
+fn kept(preview: Arc<ModelPreview>, far: bool, wet_tracks: bool) -> Kept {
+    Kept { look: scene_look(&preview, wet_tracks), preview, drawn: 0, far, best: false }
 }
 
 /// GTA VI's whole map: its levels of detail, and the close objects of the map files near the camera.
 pub struct Whole {
     lod: Arc<Lod>,
+    levels: Levels,
     close: HashMap<u32, Close>,
     /// Wanted models that are only seen from afar: their textures can be small.
     afar: HashSet<u32>,
@@ -198,7 +256,7 @@ pub struct Whole {
 
 impl Whole {
     pub fn new(lod: Arc<Lod>) -> Self {
-        Self { lod, close: HashMap::new(), afar: HashSet::new() }
+        Self { lod, levels: Levels::Auto, close: HashMap::new(), afar: HashSet::new() }
     }
 }
 
@@ -207,16 +265,18 @@ impl Source for Whole {
         let near = self.lod.near(eye, *range);
         self.close.retain(|file, _| near.contains(file));
         let more = read_close_files(&self.lod, &mut self.close, &near);
-        let cut = self.lod.cut(eye, *range, loaded, failed, self.close.values());
+        let cut = self.lod.cut_as(self.levels, eye, *range, (loaded, failed), self.close.values());
         self.afar = cut.wanted[cut.near..].iter().copied().collect();
-        Plan { draw: cut.draw, wanted: cut.wanted, more }
+        Plan { draw: cut.draw, wanted: cut.wanted, more, levels: cut.levels }
     }
 
     fn load(&self, models: &[u32]) -> Vec<(u32, Arc<ModelPreview>)> {
         let (afar, near): (Vec<u32>, Vec<u32>) = models.iter().partition(|m| self.afar.contains(m));
-        let mut loaded = self.lod.load(&near, Quality::Near, &|_, _| {});
-        loaded.extend(self.lod.load(&afar, Quality::Far, &|_, _| {}));
-        ready(loaded)
+        // Made ready apart: what is seen from afar stays for long, and what
+        // is made ready together shares its buffers on the graphics card.
+        let mut loaded = ready(self.lod.load(&near, Quality::Near, &|_, _| {}));
+        loaded.extend(ready(self.lod.load(&afar, Quality::Far, &|_, _| {})));
+        loaded
     }
 
     fn sharpens(&self) -> bool {
@@ -226,6 +286,14 @@ impl Source for Whole {
     fn load_better(&self, models: &[u32]) -> Vec<(u32, Arc<ModelPreview>)> {
         ready(self.lod.load(models, Quality::Close, &|_, _| {}))
     }
+
+    fn set_levels(&mut self, levels: Levels) {
+        self.levels = levels;
+    }
+
+    fn wet_tracks(&self) -> bool {
+        false
+    }
 }
 
 /// The models the thread keeps, and those it could not read.
@@ -234,6 +302,8 @@ struct Worker {
     /// Models that cannot be read are not tried again.
     failed: HashSet<u32>,
     turn: u64,
+    /// Models are tinted by their level of detail.
+    level_colours: bool,
 }
 
 /// What a round loads after the picture is shown.
@@ -247,8 +317,9 @@ struct Next {
 
 impl Worker {
     fn new(far: HashMap<u32, Arc<ModelPreview>>) -> Self {
-        let models = far.into_iter().map(|(m, p)| (m, kept(p, true))).collect();
-        Self { models, failed: HashSet::new(), turn: 0 }
+        // Only GTA VI keeps models from the start, and has no wet tracks.
+        let models = far.into_iter().map(|(m, p)| (m, kept(p, true, false))).collect();
+        Self { models, failed: HashSet::new(), turn: 0, level_colours: false }
     }
 
     /// A round from the camera: what to draw now, and what to load next.
@@ -256,7 +327,12 @@ impl Worker {
         self.turn += 1;
         let (models, failed) = (&self.models, &self.failed);
         let plan = source.plan(from, &|m| models.contains_key(&m), &|m| failed.contains(&m));
-        let (drawn, mut better) = drawn_models(&mut self.models, plan.draw, &from.0, self.turn);
+        let (mut drawn, mut better) = drawn_models(&mut self.models, plan.draw, &from.0, self.turn);
+        if self.level_colours {
+            colour_levels(&mut drawn, &plan.levels, |preview| {
+                self.models.iter().find(|(_, k)| Arc::ptr_eq(&k.preview, preview)).map(|(m, _)| *m)
+            });
+        }
         let wanted: Vec<u32> = plan.wanted.into_iter().take(AT_ONCE).collect();
         if !source.sharpens() {
             better.clear();
@@ -292,6 +368,12 @@ fn work(
     loop {
         if !wait_for_wish(wish, &mut from, more) {
             return;
+        }
+        if let Some(levels) = wish.0.lock().unwrap_or_else(|e| e.into_inner()).levels.take() {
+            source.set_levels(levels);
+        }
+        if let Some(on) = wish.0.lock().unwrap_or_else(|e| e.into_inner()).level_colours.take() {
+            worker.level_colours = on;
         }
         let Some(at) = from else { continue };
         let (drawn, next) = worker.plan(source, &at);
@@ -332,6 +414,32 @@ fn read_close_files(lod: &Lod, close: &mut HashMap<u32, Close>, near: &HashSet<u
         close.entry(file).or_default();
     }
     files_left
+}
+
+/// The tint of a level of detail: close objects keep their colours, then
+/// green (1), yellow (2), orange (3), red (4), and violet above.
+fn level_colour(level: u8) -> Option<[f32; 3]> {
+    match level {
+        0 => None,
+        1 => Some([0.45, 1.0, 0.45]),
+        2 => Some([1.0, 1.0, 0.35]),
+        3 => Some([1.0, 0.65, 0.3]),
+        4 => Some([1.0, 0.35, 0.35]),
+        _ => Some([0.8, 0.45, 1.0]),
+    }
+}
+
+/// Tints what is drawn by its level of detail, for finding mistakes in the levels.
+fn colour_levels(drawn: &mut Drawn, levels: &HashMap<u32, u8>, model_of: impl Fn(&Arc<ModelPreview>) -> Option<u32>) {
+    for (preview, look, _) in drawn.iter_mut() {
+        let level = model_of(preview).and_then(|m| levels.get(&m)).copied().unwrap_or(0);
+        let Some(colour) = level_colour(level) else { continue };
+        for material in &mut look.materials {
+            for (c, tint) in material.tint.iter_mut().zip(colour) {
+                *c *= tint;
+            }
+        }
+    }
 }
 
 /// What to draw of the models kept, and those near the camera that could have better textures.
@@ -379,7 +487,7 @@ fn load_models(
     let loaded = source.load(wanted);
     for (m, preview) in source.load_better(better) {
         if let Some(kept) = models.get_mut(&m) {
-            (kept.look, kept.preview, kept.best) = (scene_look(&preview), preview, true);
+            (kept.look, kept.preview, kept.best) = (scene_look(&preview, source.wet_tracks()), preview, true);
         }
     }
     // Those that could not be read again are not tried for ever.
@@ -391,7 +499,7 @@ fn load_models(
     failed.extend(wanted.iter().copied());
     for (m, preview) in loaded {
         failed.remove(&m);
-        models.insert(m, Kept { drawn: turn, ..kept(preview, false) });
+        models.insert(m, Kept { drawn: turn, ..kept(preview, false, source.wet_tracks()) });
     }
 }
 

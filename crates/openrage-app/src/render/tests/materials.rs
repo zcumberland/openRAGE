@@ -1,6 +1,6 @@
 use super::support::*;
 use crate::render::{Image, Materials};
-use rage_formats::drawable::param;
+use rage_formats::drawable::{MaskDecal, Mesh, Shader, param};
 use std::sync::Arc;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -194,4 +194,95 @@ fn texture_coordinates_wrap_around() {
     assert_eq!(image.sample(&rgba, 1.25, 7.5), RED);
     assert_eq!(image.sample(&rgba, -0.25, 0.0), WHITE);
     assert_eq!(image.sample(&rgba, 0.75, -3.1), WHITE);
+}
+
+#[test]
+fn terrain_in_four_layers_hands_its_layers_to_the_graphics_card() {
+    use rage_formats::drawable::param::{DIFFUSE_TEX, TERRAIN_ATLAS};
+    let atlas = rage_formats::drawable::terrain_atlas_name(["a", "b", "c", "d"]);
+    let samplers = [(DIFFUSE_TEX, "a"), (TERRAIN_ATLAS, atlas.as_str())];
+    let textures = ["a", atlas.as_str()].map(|n| texture(n, 1, 1, &[[9, 9, 9, 0]]));
+    let model = model(vec![quad()], vec![shader(1, &samplers)], textures.into());
+    let materials = Materials::new(&model);
+    assert!(materials.terrain(0, 0) && materials.ground(0, 0));
+    let [base, layers, normal, specular] = materials.pictures(0, 0);
+    assert!(base.is_some() && layers.is_some() && normal.is_none() && specular.is_none());
+    // Its first layer, as the colour where the layers are not mixed: opaque.
+    assert_eq!(base.unwrap().rgba().unwrap(), [9, 9, 9, 255]);
+    // Without the picture of its layers it is drawn as other ground.
+    let model = super::support::model(vec![quad()], vec![shader(1, &samplers)], vec![texture("a", 1, 1, &[WHITE])]);
+    assert!(!Materials::new(&model).terrain(0, 0));
+}
+
+#[test]
+fn near_terrain_of_gta6_hands_its_cell_from_afar_to_the_graphics_card() {
+    use rage_formats::drawable::param::{DIFFUSE_TEX, TERRAIN_ATLAS, TERRAIN_FAR};
+    let atlas = rage_formats::drawable::terrain_atlas_name(["a", "b", "c", "d"]);
+    let samplers = [(DIFFUSE_TEX, "a"), (TERRAIN_ATLAS, atlas.as_str()), (TERRAIN_FAR, "cell")];
+    let textures = |names: &[&str]| names.iter().map(|n| texture(n, 1, 1, &[RED])).collect::<Vec<_>>();
+    let with = Materials::new(&model(vec![quad()], vec![shader(1, &samplers)], textures(&["a", &atlas, "cell"])));
+    assert!(with.terrain(0, 0) && with.far(0, 0) && !with.tinted(0, 0));
+    // The third picture, where other models have their normal map.
+    assert_eq!(with.pictures(0, 0)[2].and_then(|p| p.rgba()), Some(&RED[..]));
+    // A cell without the picture is drawn by its layers alone.
+    let without = Materials::new(&model(vec![quad()], vec![shader(1, &samplers)], textures(&["a", &atlas])));
+    assert!(without.terrain(0, 0) && !without.far(0, 0) && without.pictures(0, 0)[2].is_none());
+}
+
+#[test]
+fn rdr2_terrain_is_tinted_and_mixed_by_its_mask_alone() {
+    use rage_formats::drawable::param::{DIFFUSE_TEX, LOOKUP_TEX, TERRAIN_ATLAS, TERRAIN_TINT};
+    let atlas = rage_formats::drawable::terrain_atlas_name(["a", "b", "c", "d"]);
+    let gta5 = [(DIFFUSE_TEX, "t"), (TERRAIN_ATLAS, atlas.as_str()), (LOOKUP_TEX, "mask")];
+    let rdr2 = [gta5[0], gta5[1], gta5[2], (TERRAIN_TINT, "t")];
+    // Red all over: the second layer.
+    let textures = || ["t", atlas.as_str(), "mask"].map(|n| texture(n, 1, 1, &[RED])).into();
+    let tinted = Materials::new(&model(vec![quad()], vec![shader(1, &rdr2)], textures()));
+    assert!(tinted.terrain(0, 0) && tinted.tinted(0, 0));
+    // Its mask goes to the graphics card as the fourth picture, as GTA V's does.
+    let [base, layers, normal, mask] = tinted.pictures(0, 0);
+    assert!(base.is_some() && layers.is_some() && normal.is_none());
+    assert_eq!(mask.and_then(|m| m.rgba()), Some(&RED[..]));
+    // GTA V's has the same pictures, but is not tinted: its vertices mix it with the mask.
+    let plain = Materials::new(&model(vec![quad()], vec![shader(1, &gta5)], textures()));
+    assert!(plain.terrain(0, 0) && !plain.tinted(0, 0));
+    assert!(plain.pictures(0, 0)[2].is_none() && plain.pictures(0, 0)[3].is_some());
+    // Without its mask it is not mixed so: drawn as GTA V's.
+    let two = vec![texture("t", 1, 1, &[RED]), texture(&atlas, 1, 1, &[RED])];
+    let bare = Materials::new(&model(vec![quad()], vec![shader(1, &[rdr2[0], rdr2[1], rdr2[3]])], two));
+    assert!(bare.terrain(0, 0) && !bare.tinted(0, 0));
+}
+
+/// A square with a picture whose corners are red, green, blue and white.
+fn decal(decal: MaskDecal, colour: [f32; 4]) -> crate::models::LoadedModel {
+    let shader = Shader { decal: Some(decal), ..shader(7, &[(param::DIFFUSE_TEX, "tex")]) };
+    let channels = [RED, [0, 255, 0, 255], [0, 0, 255, 255], WHITE];
+    let mesh = Mesh { colors: vec![colour; 4], ..quad() };
+    model(vec![mesh], vec![shader], vec![texture("tex", 2, 2, &channels)])
+}
+
+#[test]
+fn dirt_shows_the_vertices_colour_where_the_channel_of_its_mask_is() {
+    let corners = |m: &crate::models::LoadedModel| {
+        let image = draw(m, &m.default_look(), &view());
+        [(8, 8), (24, 8), (8, 24), (24, 24)].map(|(x, y)| pixel(&image, W, x, y))
+    };
+    let (dark, none) = ([0, 0, 0, 255], [0; 4]);
+    let black = [0.0, 0.0, 0.0, 1.0];
+    assert_eq!(corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), black)), [dark, none, none, dark]);
+    assert_eq!(corners(&decal(MaskDecal::Dirt([0.0, 1.0, 0.0]), black)), [none, dark, none, dark]);
+    assert_eq!(corners(&decal(MaskDecal::Dirt([0.0, 0.0, 1.0]), black)), [none, none, dark, dark]);
+    let coloured = corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(coloured, [[0, LIT, 0, 255], none, none, [0, LIT, 0, 255]]);
+    let faded = corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 0.1]));
+    assert_eq!(faded, [none; 4], "the vertices' alpha fades it");
+}
+
+#[test]
+fn neither_shadows_for_afar_nor_dirt_without_its_picture_are_drawn() {
+    let shadow = decal(MaskDecal::FarShadow, [1.0; 4]);
+    assert_eq!(covered(&draw(&shadow, &shadow.default_look(), &view())), 0);
+    let mut dirt = decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [1.0; 4]);
+    dirt.drawables[0].1.textures = None;
+    assert_eq!(covered(&draw(&dirt, &dirt.default_look(), &view())), 0);
 }

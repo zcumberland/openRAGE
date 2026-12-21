@@ -1,12 +1,17 @@
 name: CI
 
-# Changes that only touch documentation (docs/**, *.md) skip the Rust build. The
+# Changes that only touch documentation (docs/**, *.md) or GitHub's files
+# (.github/**: workflows, issue templates) skip the Rust build. The
 # jobs still start and skip their steps, so the checks the branch rules require
 # report success instead of waiting forever. The website lives in
 # openRAGE-org/website and has its own checks there.
+#
+# Pushes to `main` do not run: `main` only takes pull requests from `develop`,
+# whose commit the push to `develop` has already tested, and from `hotfix/…`,
+# which their pull request run tests.
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
 
 # A newer push to the same branch or PR cancels the run still in progress.
@@ -21,7 +26,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  # Whether anything besides documentation changed: "code" is "true" or "false".
+  # Whether anything besides documentation and GitHub's files changed: "code" is "true" or "false".
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -36,7 +41,7 @@ jobs:
         run: |
           code=true
           if [ -n "$BASE" ] && ! [[ "$BASE" =~ ^0+$ ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            if ! git diff --name-only "$(git merge-base "$BASE" "$GITHUB_SHA")" "$GITHUB_SHA" | grep -qvE '^docs/|\.md$'; then
+            if ! git diff --name-only "$(git merge-base "$BASE" "$GITHUB_SHA")" "$GITHUB_SHA" | grep -qvE '^docs/|^\.github/|\.md$'; then
               code=false
             fi
           fi
@@ -70,18 +75,23 @@ jobs:
         if: env.CODE == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libudev-dev libasound2-dev
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libudev-dev libasound2-dev gettext
       - uses: dtolnay/rust-toolchain@stable
         if: env.CODE == 'true'
         with:
           components: clippy, rustfmt
-      # Caches compiled dependencies; runs on main fill the cache that PRs reuse.
+      # Caches compiled dependencies; runs on develop (the default branch) fill the cache that PRs reuse.
       - uses: Swatinem/rust-cache@v2
         if: env.CODE == 'true'
         with:
           workspaces: |
             . -> target
             plugins -> target
+      - name: Check interface translations
+        if: env.CODE == 'true' && runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s dev/tests -p test_translations.py
+          python3 dev/check-translations.py
       - run: cargo fmt --check
         if: env.CODE == 'true' && runner.os == 'Linux'
       - run: cargo fmt --all --check --manifest-path plugins/Cargo.toml
@@ -91,8 +101,9 @@ jobs:
         if: env.CODE == 'true' && runner.os == 'Linux'
       - run: cargo clippy --manifest-path plugins/Cargo.toml --target wasm32-wasip2 --all-targets -- -D warnings
         if: env.CODE == 'true' && runner.os == 'Linux'
-      # The plugin SDK and examples (native unit tests); the host tests in
-      # `cargo test` build them for wasm32-wasip2 and run them.
+      # The test plugin (plugins/tests/probe); the host tests in `cargo test`
+      # build it for wasm32-wasip2 and run it. The SDK and the example plugins
+      # are checked in openRAGE-org/openrage-plugins.
       - run: cargo test --manifest-path plugins/Cargo.toml
         if: env.CODE == 'true' && runner.os == 'Linux'
       - run: cargo test
@@ -107,6 +118,41 @@ jobs:
           cargo build -p openrage-cli -p openrage-gui
           rustup component add llvm-tools
           dev/check-windows-imports.sh target/debug/openrage.exe target/debug/openrage-gui.exe
+
+  # The fuzz targets (fuzz/) build with a nightly toolchain and still run
+  # cleanly on their seed inputs. This only replays the seeds, so it is quick
+  # and gives the same answer every time; real fuzzing runs locally (fuzz/README.md).
+  fuzz:
+    if: >-
+      (github.event_name != 'pull_request' || github.head_ref != 'develop'
+      || github.event.pull_request.head.repo.full_name != github.repository)
+      && needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz
+          workspaces: fuzz -> target
+      # The target is named because the prebuilt cargo-fuzz is a musl program and would
+      # build for musl, where the sanitizers do not work.
+      - run: cargo +nightly fuzz build -O --target x86_64-unknown-linux-gnu
+        working-directory: fuzz
+      - name: Replay the seed inputs
+        working-directory: fuzz
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            # A target without seeds (rpf8) only gets the empty input.
+            seeds=(); if [ -d "seeds/$target" ]; then seeds=("seeds/$target"); fi
+            cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu "$target" "${seeds[@]}" -- -runs=0
+          done
 
   # Test coverage (Linux), reported to Codacy. Runs the same tests as `test`
   # with coverage instrumentation; the upload needs the CODACY_PROJECT_TOKEN
@@ -139,7 +185,11 @@ jobs:
           workspaces: |
             . -> target
             plugins -> target
+      # The wrapper leaves the generated code of the windows out: instrumented, it takes more
+      # memory than the runner has.
       - run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+        env:
+          RUSTC_WRAPPER: ${{ github.workspace }}/dev/rustc-coverage.sh
       # The token only reaches the upload: the tests and the build scripts of
       # the dependencies run without it.
       - name: Is there a Codacy token?

@@ -3,16 +3,22 @@ name: Release
 # Pushing a tag such as v0.2.0 builds OpenRAGE for Linux (.tar.gz, AppImage
 # and Flatpak), Windows (.zip) and macOS (Apple silicon, .tar.gz; preview) and
 # publishes a GitHub release with them and their SHA-256 checksums.
+#
+# The release is a draft until every file is attached, the bundle for mod sites
+# (release-bundle.yml) included, and is published last. GitHub's immutable
+# releases take no files after that. If a step fails, the draft stays: run the
+# failed jobs again, or delete it.
+#
 # "Run workflow" (manual) builds the same archives without publishing, to
-# try a release first. Tests are not repeated here: CI runs them on every
-# change to main, which is where release tags are cut from.
+# try a release first. Tests are not repeated here: release tags are cut from
+# main, which only takes develop commits and hotfixes that CI has tested.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_INCREMENTAL: 0
@@ -64,17 +70,29 @@ jobs:
         run: |
           rustup component add llvm-tools
           dev/check-windows-imports.sh target/release/openrage.exe target/release/openrage-gui.exe
-      # The example plugins ship in `plugins/` next to the programs (off until
-      # the user enables them). The same .wasm works on every system.
-      - name: Build the example plugins
+      # The example plugins and the GTA VI decompiler ship in `plugins/` next to
+      # the programs (off until the user enables them). The same .wasm works on
+      # every system. They are built from openRAGE-org/openrage-plugins, at the
+      # revision whose SDK the host's test plugin uses (plugins/Cargo.toml):
+      # the same interface.
+      - name: Which plugins to ship
+        id: plugins
+        shell: bash
+        run: echo "rev=$(sed -n 's/^openrage-plugin-sdk = .*rev = "\([0-9a-f]*\)".*/\1/p' plugins/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openRAGE-org/openrage-plugins
+          ref: ${{ steps.plugins.outputs.rev }}
+          path: openrage-plugins
+      - name: Build the plugins
         shell: bash
         run: |
-          cargo build --release --locked --manifest-path plugins/Cargo.toml --target wasm32-wasip2 -p strings -p gxt2-patch -p obj-tools -p hex-tools
-          for p in strings:strings gxt2-patch:gxt2_patch obj-tools:obj_tools hex-tools:hex_tools; do
-            dir="${p%%:*}" wasm="${p##*:}"
+          cargo build --release --locked --manifest-path openrage-plugins/Cargo.toml --target wasm32-wasip2 -p strings -p gxt2-patch -p obj-tools -p hex-tools -p gta6-decompiler
+          for p in examples/strings:strings examples/gxt2-patch:gxt2_patch examples/obj-tools:obj_tools examples/hex-tools:hex_tools gta6-decompiler:gta6_decompiler; do
+            src="${p%%:*}" wasm="${p##*:}" dir="$(basename "${p%%:*}")"
             mkdir -p "shipped-plugins/$dir"
-            cp "plugins/examples/$dir/plugin.toml" "plugins/target/wasm32-wasip2/release/$wasm.wasm" "shipped-plugins/$dir/"
-            cp plugins/LICENSE-MIT plugins/LICENSE-APACHE "shipped-plugins/$dir/"
+            cp "openrage-plugins/$src/plugin.toml" "openrage-plugins/target/wasm32-wasip2/release/$wasm.wasm" "shipped-plugins/$dir/"
+            cp openrage-plugins/LICENSE-MIT openrage-plugins/LICENSE-APACHE "shipped-plugins/$dir/"
           done
       - name: Package
         shell: bash
@@ -118,13 +136,6 @@ jobs:
           chmod +x appimagetool
           # No FUSE on the runners: let the tool unpack itself.
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream "$app" "out/openrage-${ref}-x86_64.AppImage"
-      # The example plugins also as packages (.orp) to install from the release page.
-      - name: Plugin packages
-        if: runner.os == 'Linux'
-        run: |
-          for dir in shipped-plugins/*/; do
-            target/release/openrage plugin pack "$dir" --out "out/$(basename "$dir").orp"
-          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -160,10 +171,12 @@ jobs:
           path: out/*.flatpak
           if-no-files-found: error
 
-  publish:
+  draft:
     needs: [build, flatpak]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -172,12 +185,45 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum * > SHA256SUMS.txt
-      - name: Create the release
+        run: |
+          rm -f ./*-all-platforms.zip # left by an earlier attempt; the bundle job makes it
+          sha256sum * > SHA256SUMS.txt
+      - name: Create the release as a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A draft an earlier attempt left is made anew; a published release is never touched.
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::${GITHUB_REF_NAME} is already published"
+              exit 1
+            fi
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --verify-tag \
             --title "OpenRAGE ${GITHUB_REF_NAME}" \
             --generate-notes \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+
+  bundle:
+    needs: draft
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      tag: ${{ github.ref_name }}
+      upload: true
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

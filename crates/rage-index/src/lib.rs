@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-pub use content::{content_for, node_text, snippet};
+pub use content::{TextMatch, content_for, locate, node_text, snippet};
 pub use filter::{MatchScope, Query, SearchFilter, parse_size};
 pub use search::{Hit, HitReason, LANGUAGES, SearchResults, language_of, parse_hash};
 pub use update::{Progress, UpdateStats};
@@ -118,6 +118,21 @@ impl Index {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Records which list of file names the archives are read with (`stamp`
+    /// identifies it). When it differs from the one of the last update, every
+    /// archive is read again by the next [`Index::update`]: their entries were
+    /// stored under hashes. Returns whether it differed.
+    pub fn set_names_stamp(&mut self, stamp: &str) -> Result<bool, IndexError> {
+        if schema::get_meta(&self.conn, "names")?.as_deref() == Some(stamp) {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE sources SET mtime = -1 WHERE path <> ''", [])?;
+        schema::set_meta(&tx, "names", stamp)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Every file whose name ends with one of `extensions` (lowercase, with

@@ -1,9 +1,13 @@
 mod bind;
+mod detail;
 mod fragments;
 mod glb;
+mod gta4;
 mod layout;
 mod model;
 mod names;
 mod ped_tint;
 mod skeleton;
 mod support;
+mod used;
+mod weapon_tint;

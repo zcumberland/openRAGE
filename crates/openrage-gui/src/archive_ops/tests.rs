@@ -77,9 +77,10 @@ fn the_write_target_is_shown_in_the_window() {
     install_app(Some(&game_path(&s)));
     let ui = headless();
     ui.set_write_in_game(true);
-    ui.set_can_write_in_game(true);
+    ui.set_can_write_in_game(false);
     show_write_target(&ui);
-    assert!(!ui.get_write_in_game() && !ui.get_can_write_in_game());
+    // GTA V may write into its own files when chosen; until then changes go into the mods folder.
+    assert!(!ui.get_write_in_game() && ui.get_can_write_in_game());
 }
 
 #[test]
@@ -189,7 +190,9 @@ fn particle_textures_cannot_be_changed() {
     let ui = headless();
     open_listing(&game_path(&s), "common.rpf/textures/test.ytd");
     with_app(|a| {
-        if let Some(Location::Textures { read_only, .. }) = a.listing.as_mut().map(|l| &mut l.location) {
+        let listing = a.listing.as_mut().unwrap();
+        listing.vpath = "common.rpf/textures/test.ypt".into();
+        if let Location::Textures { read_only, .. } = &mut listing.location {
             *read_only = true;
         }
     });
@@ -198,6 +201,9 @@ fn particle_textures_cannot_be_changed() {
         ui.get_status(),
         "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet."
     );
+    with_app(|a| a.listing.as_mut().unwrap().vpath = "stream/hat.ytd".into());
+    edit_texture(&ui, TextureAction::Remove);
+    assert_eq!(ui.get_status(), "Textures of loose files can be viewed and extracted, not changed yet.");
 }
 
 #[test]
@@ -214,6 +220,35 @@ fn replacing_or_removing_a_texture_needs_a_selected_one() {
 }
 
 #[test]
+fn the_texture_bar_lists_become_import_options() {
+    use openrage_app::textures::ImportSize;
+    use rage_formats::texture::encode::Codec;
+    let options = texture_edit::options_for(0, 0);
+    assert_eq!((options.codec, options.size), (None, None));
+    let options = texture_edit::options_for(6, 1);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc7), Some(ImportSize::Same)));
+    let options = texture_edit::options_for(3, 4);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc3), Some(ImportSize::Pixels(512, 512))));
+    let options = texture_edit::options_for(99, 99);
+    assert_eq!((options.codec, options.size), (None, None));
+}
+
+#[test]
+fn a_picture_becomes_an_edit_for_the_open_dictionary() {
+    let s = game_folder();
+    let game = game_path(&s);
+    let picture = game.join("picture.png");
+    let rgba = [200u8, 40, 90, 255].repeat(20 * 12);
+    std::fs::write(&picture, rage_formats::png(20, 12, &rgba).unwrap()).unwrap();
+    let options = texture_edit::options_for(3, 3);
+    let edit =
+        texture_edit::edit_from_file(&game, None, "common.rpf/textures/test.ytd", "alpha", &picture, &options).unwrap();
+    let rage_formats::ytd_write::Edit::Set(t) = edit else { panic!("expected a texture") };
+    assert_eq!((t.name.as_str(), t.width, t.height), ("alpha", 256, 256));
+    assert_eq!(t.format, rage_formats::texture::Format::BC3_UNORM);
+}
+
+#[test]
 fn texture_edits_outside_a_dictionary_do_nothing() {
     let s = game_folder();
     install_app(Some(&game_path(&s)));
@@ -223,4 +258,75 @@ fn texture_edits_outside_a_dictionary_do_nothing() {
     export_textures(&ui, true);
     assert_eq!(ui.get_status(), "");
     assert!(!ui.get_busy());
+}
+
+#[test]
+fn deleting_one_entry_or_several_is_one_change_named_after_it() {
+    assert!(delete_ops(Vec::new()).is_none());
+    let (ops, what) = delete_ops(vec![("a.rpf/x".into(), "x".into())]).unwrap();
+    assert_eq!((ops.len(), what.as_str()), (1, "Deleted x"));
+    let (ops, what) = delete_ops(vec![("a.rpf/x".into(), "x".into()), ("a.rpf/y".into(), "y".into())]).unwrap();
+    assert_eq!(what, "Deleted 2 items");
+    assert!(ops.iter().all(|(_, op)| matches!(op, OpTarget::Op(Op::Remove))));
+    assert_eq!(ops.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["a.rpf/x", "a.rpf/y"]);
+}
+
+#[test]
+fn the_marked_entries_are_picked_and_otherwise_the_selected_one() {
+    let s = game_folder();
+    install_app(Some(&game_path(&s)));
+    let ui = headless();
+    open_listing(&game_path(&s), "common.rpf/data");
+    assert!(picked_entries().is_empty());
+    select("hello.txt");
+    assert_eq!(picked_entries(), [("common.rpf/data/hello.txt".to_owned(), "hello.txt".to_owned())]);
+    crate::marks::mark_all(&ui);
+    let mut names: Vec<String> = picked_entries().into_iter().map(|(_, n)| n).collect();
+    names.sort();
+    assert_eq!(names, ["config.xml", "hello.txt"]);
+}
+
+/// The names of the entries a folder of the game shows (with the mods folder applied), removed ones left out.
+fn shown(game: &Path, vpath: &str) -> Vec<String> {
+    let (listing, _) = browser::list(game, vpath, None, true).expect("listing");
+    let mut names: Vec<String> =
+        listing.items.into_iter().filter(|i| i.mark != Some(Mark::Removed)).map(|i| i.name).collect();
+    names.sort();
+    names
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn deleting_marked_entries_is_one_journal_step_that_undo_takes_back() {
+    let s = game_folder();
+    let game = game_path(&s);
+    // Already in the mods folder: copying it there on the first change would be a step of its own.
+    s.write("game/mods/common.rpf", &sample_archive());
+    install_app(Some(&game));
+    let ui = headless();
+    crate::callbacks::wire_archive(&ui);
+    navigate_now(&ui, "common.rpf", true);
+    ui.set_edit_mode(true);
+    crate::marks::mark_all(&ui);
+    let marked = ui.get_marked_count();
+    assert!(marked > 2, "folders and files are marked");
+    crate::callbacks::row_action(&ui, 0, "delete");
+    let journal = openrage_app::journal::Journal::new(&game.join("mods"));
+    wait_until("the journal", || journal.entries().is_ok_and(|e| !e.is_empty()));
+    let entries = journal.entries().unwrap();
+    assert_eq!(entries.len(), 1, "one change for all of them");
+    assert_eq!(entries[0].description, format!("Deleted {marked} items"));
+    wait_until("the deleted entries", || shown(&game, "common.rpf").is_empty());
+
+    start_undo(&ui);
+    wait_until("undo", || journal.entries().is_ok_and(|e| e.is_empty()));
+    assert_eq!(shown(&game, "common.rpf"), ["data", "inner.rpf", "sounds.awc", "textures"]);
+    assert_eq!(shown(&game, "common.rpf/data"), ["config.xml", "hello.txt"]);
 }

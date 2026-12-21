@@ -11,10 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use openrage_app::anim::Binding;
+use openrage_app::batch::Game;
 use openrage_app::cutscene::{self, Actor, Cutscene};
+use openrage_app::gta6::water::WaterMap;
 use openrage_app::gta6_world::{self, Lod};
 use openrage_app::models::Look;
 use openrage_app::render::{self, Camera, View};
+use openrage_app::world::Levels;
 use openrage_app::{gta4_cutscene, gta4_effects};
 use rage_crypto::GtaVKeys;
 use rage_formats::clip::ClipDictionary;
@@ -69,6 +72,8 @@ struct State {
     surroundings_pending: bool,
     /// Per surroundings model: shown (the object list of a map scene).
     object_shown: Vec<bool>,
+    /// What a flight shows wherever the camera is (GTA V's lakes), besides what is streamed around it.
+    lasting: Vec<(Arc<ModelPreview>, Look, Vec<Mat4>)>,
     /// The cutscene's lights, ready for the renderer; `show_lights` switches them.
     lights: Vec<crate::gpu::SceneLight>,
     /// Animated lights (GTA IV): their clips, and the brightest intensity
@@ -98,8 +103,13 @@ struct State {
     water_timer: slint::Timer,
     /// Loads the details of GTA VI's whole map around the camera.
     stream: Option<Stream>,
+    /// Draws a streamed map on a thread of its own, and what it draws: the
+    /// same as `surroundings`, shared with that thread.
+    painter: Option<(painter::Painter, Arc<Drawn>)>,
     /// What of the map is loaded only when switched on.
     more: Option<More>,
+    /// Where the map has water; with none known, the sea is everywhere.
+    water: Option<Arc<WaterMap>>,
 }
 
 impl State {
@@ -108,7 +118,10 @@ impl State {
         let (lo, hi) = self.bounds;
         match &self.fly {
             Some(f) => {
-                let mut camera = f.camera((0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt() / 2.0);
+                // A streamed map shows its distant stand-ins far beyond the bounds it started with.
+                let size = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt() / 2.0;
+                let reach = if self.stream.is_some() { size.max(MAP_SIGHT) } else { size };
+                let mut camera = f.camera(reach);
                 // It can be close to things however large the scene is.
                 camera.distance = camera.distance.min(50.0);
                 if let Some(w) = &self.outdoors {
@@ -168,8 +181,15 @@ struct Weather {
     moving: bool,
     /// There is a sea at height 0.
     sea: bool,
+    /// What shines glints in the sun and mirrors the sky, and how surfaces are shown.
+    gloss: bool,
+    shading: crate::gpu::Shading,
     since: Instant,
 }
+
+/// How far things are in detail at first: twice as far as the game, so
+/// fewer stand-ins show up close while flying.
+const DETAIL_RANGE: f32 = 2.0;
 
 impl Default for Weather {
     fn default() -> Self {
@@ -178,9 +198,11 @@ impl Default for Weather {
             haze: 0.3,
             brightness: 1.0,
             fov: 60.0,
-            range: 1.0,
+            range: DETAIL_RANGE,
             moving: true,
             sea: false,
+            gloss: false,
+            shading: crate::gpu::Shading::Lit,
             since: Instant::now(),
         }
     }
@@ -421,6 +443,7 @@ fn open_scene(ui: &AppWindow, cut_path: String, loader: Loader) {
     win.set_status("Loading the actors' models and the animation …".into());
     let state: Rc<RefCell<Option<State>>> = Rc::new(RefCell::new(None));
     wire(&win, &state);
+    wire_picture(&win, ui.as_weak());
     let closing = Rc::downgrade(&state);
     win.window().on_close_requested(move || {
         // The sound and the animation stop with the window.
@@ -439,9 +462,11 @@ fn open_scene(ui: &AppWindow, cut_path: String, loader: Loader) {
 
     let Some((game_dir, keys)) = crate::with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone()))) else { return };
     let progress = watch_progress(&win);
+    let opening = crate::loading::file(ui, &cut_path);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let loaded = loader(&game_dir, keys, &progress);
+        drop(opening);
         let _ = weak.upgrade_in_event_loop(move |win| match loaded {
             Ok(loaded) => {
                 if let Some(state) =
@@ -750,6 +775,7 @@ fn start(win: &SceneWindow, state: &Rc<RefCell<Option<State>>>, id: u64, loaded:
         show_surroundings: true,
         surroundings_pending: true,
         object_shown: Vec::new(),
+        lasting: Vec::new(),
         lights: scene_lights(&cut.lights),
         show_lights: has_lights,
         light_clips,
@@ -767,7 +793,9 @@ fn start(win: &SceneWindow, state: &Rc<RefCell<Option<State>>>, id: u64, loaded:
         outdoors: None,
         water_timer: slint::Timer::default(),
         stream: None,
+        painter: None,
         more: None,
+        water: None,
     });
     if let Some(st) = state.borrow_mut().as_mut() {
         st.sync_sound();
@@ -1077,9 +1105,12 @@ fn draw(win: &SceneWindow, state: &Rc<RefCell<Option<State>>>, moving: bool) {
     // for a smooth flight.
     let scale = (MOST_PIXELS / (width * height)).sqrt().min(1.0);
     let (width, height) = ((width * scale) as u32, (height * scale) as u32);
+    let camera = if st.cut_camera { cut_camera(st) } else { None }.unwrap_or_else(|| st.free_camera());
+    if paint_apart(st, &camera, (width, height), moving) {
+        return;
+    }
     let posed = pose_actors(st);
     let items = posed.gpu_items(st);
-    let camera = if st.cut_camera { cut_camera(st) } else { None }.unwrap_or_else(|| st.free_camera());
     let gpu = if std::env::var_os("OPENRAGE_SOFTWARE_RENDERER").is_none() {
         gpu_frame(st, &items, &camera, (width, height), moving)
     } else {
@@ -1093,6 +1124,44 @@ fn draw(win: &SceneWindow, state: &Rc<RefCell<Option<State>>>, moving: bool) {
     win.set_time_text(format!("{:.1} / {:.1} s", st.time, st.duration).into());
     let subtitle = st.subtitles.iter().find(|(start, end, _)| (*start..*end).contains(&st.time)).map(|(_, _, t)| t);
     win.set_subtitle(subtitle.map(|t| t.as_str()).unwrap_or_default().into());
+}
+
+/// Has a streamed map drawn on its own thread, which shows the picture when
+/// it is there; false if this scene is not drawn so.
+fn paint_apart(st: &State, camera: &Camera, size: (u32, u32), moving: bool) -> bool {
+    let Some((painter, drawn)) = &st.painter else { return false };
+    // Only a map as its stream gave it: nothing hidden, nothing besides it.
+    let whole = st.show_surroundings && st.actors.is_empty() && st.object_shown.iter().all(|shown| *shown);
+    if !whole || std::env::var_os("OPENRAGE_SOFTWARE_RENDERER").is_some() {
+        return false;
+    }
+    painter.paint(painter::Job {
+        drawn: Arc::clone(drawn),
+        camera: *camera,
+        outdoors: outdoors_now(st),
+        water: st.water.clone(),
+        live: moving.then_some(st.number),
+        look: look_now(st),
+        size,
+    });
+    true
+}
+
+/// How a map's surfaces are shown: with gloss, and the shading chosen in the side panel.
+fn look_now(st: &State) -> (bool, crate::gpu::Shading) {
+    st.outdoors.map(|w| (w.gloss, w.shading)).unwrap_or_default()
+}
+
+/// The weather and the hour as the renderer takes them.
+fn outdoors_now(st: &State) -> Option<crate::gpu::Outdoors> {
+    // Seen from above, haze would hide a whole map.
+    st.outdoors.map(|w| crate::gpu::Outdoors {
+        haze: if st.fly.is_some() { w.haze * w.haze / 1000.0 } else { 0.0 },
+        hour: w.hour,
+        brightness: w.brightness,
+        seconds: w.since.elapsed().as_secs_f32(),
+        sea: w.sea,
+    })
 }
 
 /// Tells the map stream where the free camera is.
@@ -1238,16 +1307,12 @@ fn gpu_frame(
         None => &[],
     };
     let sprites = gta4_effects::sprites_at(&st.effect_library, &st.effects, st.time);
-    // Seen from above, haze would hide a whole map.
-    let outdoors = st.outdoors.map(|w| crate::gpu::Outdoors {
-        haze: if st.fly.is_some() { w.haze * w.haze / 1000.0 } else { 0.0 },
-        hour: w.hour,
-        brightness: w.brightness,
-        seconds: w.since.elapsed().as_secs_f32(),
-        sea: w.sea,
-    });
+    let outdoors = outdoors_now(st);
     let live = moving.then_some(st.number);
-    let around = crate::gpu::Around { lights, sprites: &sprites, outdoors, live, ..Default::default() };
+    let water = st.water.as_ref();
+    let (studio, shading) = look_now(st);
+    let around =
+        crate::gpu::Around { lights, sprites: &sprites, outdoors, water, live, studio, shading, ..Default::default() };
     crate::gpu::render_scene(items, &around, camera, width, height)
 }
 
@@ -1281,7 +1346,9 @@ pub fn open_map(ui: &AppWindow, vpath: String) {
     win.set_status("Reading the map …".into());
     let state: Shared = Rc::new(RefCell::new(None));
     wire(&win, &state);
+    wire_picture(&win, ui.as_weak());
     wire_map(&win, &state, ui.as_weak(), name);
+    crate::tour::map::wire(ui, &win);
     let closing = Rc::downgrade(&state);
     win.window().on_close_requested(move || {
         // Loading the map around the camera stops with the window.
@@ -1302,8 +1369,10 @@ pub fn open_map(ui: &AppWindow, vpath: String) {
     let Some((game_dir, keys)) = crate::with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone()))) else { return };
     let episode = open_episode();
     let progress = watch_progress(&win);
+    let opening = (!vpath.is_empty()).then(|| crate::loading::file(ui, &vpath));
     let weak = win.as_weak();
     std::thread::spawn(move || {
+        let _opening = opening;
         let result = if vpath.is_empty() {
             load_whole(&game_dir, keys, &episode, &progress)
         } else {
@@ -1318,7 +1387,10 @@ pub fn open_map(ui: &AppWindow, vpath: String) {
             };
             win.set_loading(false);
             match result {
-                Ok(loaded) => start_map(&win, &state, loaded),
+                Ok(loaded) => {
+                    start_map(&win, &state, loaded);
+                    crate::tour::map::offer(&win);
+                }
                 Err(e) => {
                     log::error!("Cannot show the map: {e:#}");
                     win.set_status(format!("Cannot show the map: {e:#}").into());
@@ -1340,10 +1412,10 @@ fn load_map_file(
     vpath: &str,
     progress: &LoadProgress,
 ) -> anyhow::Result<MapLoaded> {
-    let scene = if openrage_app::gta4::is_gta4_dir(game_dir) {
+    let scene = if openrage_app::detect::game_of(game_dir, &["gta4", "gta6"]) == Some(Game::Gta4) {
         // GTA IV: a placement file (.wpl) or a map archive (.img).
         openrage_app::gta4::load_map(game_dir, vpath, &|done, total| progress.step(done, total))?
-    } else if openrage_app::detect::is_gta6_dir(game_dir) {
+    } else if openrage_app::detect::game_of(game_dir, &["gta4", "gta6"]) == Some(Game::Gta6) {
         gta6_world::place(game_dir, vpath, gta6_world::AROUND, &|what: &str, done, total| {
             progress.set(what, done, total)
         })?
@@ -1363,7 +1435,7 @@ fn load_map_file(
         })
         .collect();
     let missing = scene.missing.iter().map(|(_, n)| n).sum();
-    Ok(MapLoaded { models, objects: scene.objects, missing, lod: None, around: None, more: None })
+    Ok(MapLoaded { models, objects: scene.objects, missing, lod: None, around: None, more: None, water: None })
 }
 
 /// The whole map of the game, in the background.
@@ -1373,25 +1445,41 @@ fn load_whole(
     episode: &str,
     progress: &LoadProgress,
 ) -> anyhow::Result<MapLoaded> {
-    if openrage_app::detect::is_gta6_dir(game_dir) {
+    let game = openrage_app::detect::game_of(game_dir, &["gta6", "gta4", "gta5", "rdr2"]);
+    if game == Some(Game::Gta6) {
         progress.set("Reading the game's map files (once after the game changed, up to a minute) …", 0, 0);
         return load_whole_map(game_dir, &|what: &str, done, total| progress.set(what, done, total));
     }
+    let mut models = Vec::new();
+    let mut water = None;
     let (field, start, more): (Box<dyn openrage_app::world::NearField>, Option<[f32; 3]>, Option<More>) =
-        if openrage_app::gta4::is_gta4_dir(game_dir) {
+        if game == Some(Game::Gta4) {
             progress.set("Reading the episode's placement files (once a session) …", 0, 0);
             let field = openrage_app::gta4::Field::new(game_dir, episode);
             let start = field.start();
             (Box::new(field), start, None)
-        } else if openrage_app::detect::is_gta5_dir(game_dir) {
+        } else if matches!(game, Some(Game::Gta5(_))) {
             progress.set("Reading the map of the game, once after the game changed (a few minutes) …", 0, 0);
             let world = openrage_app::world::load(game_dir, keys.clone())?;
             let files = openrage_app::world::files(game_dir)?;
+            // Lakes and rivers above the sea, which the game draws without models.
+            let waters = openrage_app::world::lakes::read(game_dir, keys.clone()).unwrap_or_default();
+            let lakes = openrage_app::world::lakes::parse(&waters);
+            water = openrage_app::world::sea::parse(&waters).map(Arc::new);
+            if water.is_none() {
+                log::warn!("Where GTA V has sea is not known: it is drawn everywhere");
+            }
+            models.extend(openrage_app::world::lakes::model(&lakes).map(|loaded| {
+                let materials = render::Materials::new(&loaded);
+                let look = std::sync::RwLock::new(loaded.default_look());
+                let name = openrage_app::world::lakes::NAME.to_owned();
+                (Arc::new(ModelPreview { loaded, look, materials, name }), vec![rage_formats::math::IDENTITY])
+            }));
             let field = openrage_app::world::Field::new(world, files, game_dir, keys);
             let start = field.start();
             let more = more_of(&field);
             (Box::new(field), start, more)
-        } else if openrage_app::detect::is_rdr2_dir(game_dir) {
+        } else if game == Some(Game::Rdr2) {
             progress.set("Reading the map of the game, once after the game changed (a few minutes) …", 0, 0);
             let field = rdr2_field(game_dir)?;
             let start = field.start();
@@ -1402,7 +1490,7 @@ fn load_whole(
         };
     let start = start.ok_or_else(|| anyhow::anyhow!("the game's map files place nothing"))?;
     let around = Around::new(field, AROUND);
-    Ok(MapLoaded { models: Vec::new(), objects: 0, missing: 0, lod: None, around: Some((around, start)), more })
+    Ok(MapLoaded { models, objects: 0, missing: 0, lod: None, around: Some((around, start)), more, water })
 }
 
 /// RDR2's map around the camera: as GTA V's, with the objects whose name is not known.
@@ -1414,6 +1502,12 @@ fn rdr2_field(game_dir: &Path) -> anyhow::Result<openrage_app::world::Field> {
 
 /// How far around the camera a flight through GTA V's, RDR2's or GTA IV's map shows things (metres).
 const AROUND: f32 = 250.0;
+
+/// How far the camera sees over a streamed map (a quarter of what is drawn at
+/// most: the picture reaches four times as far): GTA V's coarsest stand-ins
+/// are drawn from 15 km away, RDR2's from 16 km and farther, and large
+/// pieces of ground reach farther than where they stand.
+const MAP_SIGHT: f32 = 6000.0;
 
 /// A map file's models with their placements, loaded in the background.
 struct MapLoaded {
@@ -1429,6 +1523,8 @@ struct MapLoaded {
     around: Option<(Around, [f32; 3])>,
     /// What of that map is loaded only when switched on.
     more: Option<More>,
+    /// Where the map has water.
+    water: Option<Arc<WaterMap>>,
 }
 
 /// What of a map is loaded only when switched on, a row of the menu each.
@@ -1471,20 +1567,26 @@ fn load_whole_map(game: &Path, show: &gta6_world::Progress) -> anyhow::Result<Ma
     let models: Vec<(Arc<ModelPreview>, Vec<Mat4>)> =
         models.into_iter().zip(&keys).map(|(p, key)| (p, places.remove(key).unwrap_or_default())).collect();
     let missing = far.len() - keys.len();
-    Ok(MapLoaded { models, objects, missing, lod: Some((lod, keys)), around: None, more: None })
+    // Without it the sea is drawn everywhere, as for GTA IV.
+    let water = openrage_app::gta6::water::load(game)
+        .inspect_err(|e| log::warn!("Where GTA VI has water is not known: {e:#}"))
+        .ok()
+        .map(Arc::new);
+    Ok(MapLoaded { models, objects, missing, lod: Some((lod, keys)), around: None, more: None, water })
 }
 
 fn start_map(win: &SceneWindow, state: &Shared, scene: MapLoaded) {
     let whole_map = scene.lod.is_some() || scene.around.is_some();
     // RDR2's land lies well above where the sea is drawn, and its waters are objects of the map.
-    let inland = crate::with_app(|a| a.game_dir.as_deref().is_some_and(crate::is_rdr2_dir));
+    let inland = crate::current_game(&["rdr2"]) == Some(Game::Rdr2);
     win.set_view_sea(whole_map && !inland);
     show_more(win, scene.more.as_ref());
     let mut surroundings: Vec<(Arc<ModelPreview>, Look, Vec<Mat4>)> = scene
         .models
         .into_iter()
         .map(|(p, transforms)| {
-            let look = scene_look(&p);
+            // GTA VI's dirt decals are no wet tracks.
+            let look = scene_look(&p, scene.lod.is_none());
             (p, look, transforms)
         })
         .collect();
@@ -1521,6 +1623,8 @@ fn start_map(win: &SceneWindow, state: &Shared, scene: MapLoaded) {
     }
     win.set_status(status.into());
     let object_shown = vec![true; surroundings.len()];
+    // GTA VI's are its farthest level, which its stream keeps itself.
+    let lasting = if scene.around.is_some() { surroundings.clone() } else { Vec::new() };
     *state.borrow_mut() = Some(State {
         dict: Arc::new(ClipDictionary::default()),
         actors: Vec::new(),
@@ -1536,6 +1640,7 @@ fn start_map(win: &SceneWindow, state: &Shared, scene: MapLoaded) {
         show_surroundings: true,
         surroundings_pending: false,
         object_shown,
+        lasting,
         lights: Vec::new(),
         show_lights: false,
         light_clips: Vec::new(),
@@ -1553,7 +1658,9 @@ fn start_map(win: &SceneWindow, state: &Shared, scene: MapLoaded) {
         outdoors: Some(Weather { sea: whole_map && !inland, ..Weather::default() }),
         water_timer: slint::Timer::default(),
         stream: None,
+        painter: None,
         more: scene.more,
+        water: scene.water,
     });
     start_streams(win, state, scene.lod.map(|(lod, _)| lod).zip(far), scene.around);
     move_water(win, state);
@@ -1571,6 +1678,8 @@ fn start_streams(
     whole: Option<(Arc<Lod>, FarModels)>,
     around: Option<(Around, [f32; 3])>,
 ) {
+    // Only GTA VI's map says which level of detail a model is placed as.
+    win.set_view_has_level_colours(whole.is_some());
     if let Some((lod, far)) = whole {
         start_stream(win, state, Whole::new(lod), far);
     }
@@ -1590,12 +1699,24 @@ fn start_stream(
     far: HashMap<u32, Arc<ModelPreview>>,
 ) {
     let weak = win.as_weak();
-    let stream = Stream::start(source, far, move |drawn, more| {
+    let mut stream = Stream::start(source, far, move |drawn, more| {
         let weak = weak.clone();
-        weak.upgrade_in_event_loop(move |win| show_stream(&win, drawn, more)).is_ok()
+        // Copied here, not on the window's thread: what the thread that draws gets.
+        let shared = Arc::new(drawn.clone());
+        weak.upgrade_in_event_loop(move |win| show_stream(&win, drawn, shared, more)).is_ok()
     });
+    let weak = win.as_weak();
+    let painter = crate::gpu::usable().then(|| {
+        painter::Painter::start(move |pixels| {
+            let show = |win: SceneWindow| win.set_frame(slint::Image::from_rgba8_premultiplied(pixels));
+            weak.upgrade_in_event_loop(show).is_ok()
+        })
+    });
+    stream.set_levels(levels_of(win.get_view_levels()));
+    stream.set_level_colours(win.get_view_has_level_colours() && win.get_view_level_colours());
     if let Some(st) = state.borrow_mut().as_mut() {
         st.stream = Some(stream);
+        st.painter = painter.map(|p| (p, Arc::default()));
     }
 }
 
@@ -1618,7 +1739,7 @@ fn fly_from(win: &SceneWindow, state: &Shared, start: [f32; 3]) {
 }
 
 /// The whole map in the detail loaded by now.
-fn show_stream(win: &SceneWindow, drawn: Drawn, more: bool) {
+fn show_stream(win: &SceneWindow, drawn: Drawn, shared: Arc<Drawn>, more: bool) {
     let state = OPEN.with(|o| {
         let open = o.borrow();
         let window = |w: &SceneWindow| std::ptr::eq(w.window(), win.window());
@@ -1629,8 +1750,13 @@ fn show_stream(win: &SceneWindow, drawn: Drawn, more: bool) {
         let objects: usize = drawn.iter().map(|(.., places)| places.len()).sum();
         let loading = if more { " · loading details …" } else { "" };
         win.set_status(format!("{objects} objects · {} models{loading}", drawn.len()).into());
-        st.object_shown = vec![true; drawn.len()];
         st.surroundings = drawn;
+        st.surroundings.extend(st.lasting.iter().cloned());
+        if let Some((_, painted)) = &mut st.painter {
+            // With more than the stream gave, the copy is made here.
+            *painted = if st.lasting.is_empty() { shared } else { Arc::new(st.surroundings.clone()) };
+        }
+        st.object_shown = vec![true; st.surroundings.len()];
     }
     render_frame(win, &state);
 }
@@ -1664,16 +1790,18 @@ fn wire_map(win: &SceneWindow, state: &Shared, main: slint::Weak<AppWindow>, nam
     win.on_object_toggled(move |i, on| set_shown(&s, &w, usize::try_from(i).ok(), on));
     let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_all_objects(move |on| set_shown(&s, &w, None, on));
-    let s = Rc::clone(state);
+    let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_export_gltf(move || {
         let st = s.borrow();
         let Some(st) = st.as_ref() else { return };
+        // The objects switched off in the list too, when the export dialog says so.
+        let hidden = w.upgrade().is_some_and(|win| win.get_export_hidden());
         // The shown objects, as they are (the export runs in the background).
         let shown: Vec<(Arc<ModelPreview>, Look, Vec<Mat4>)> = st
             .surroundings
             .iter()
             .zip(&st.object_shown)
-            .filter(|(_, v)| **v)
+            .filter(|(_, v)| hidden || **v)
             .map(|((p, l, t), _)| (Arc::clone(p), l.clone(), t.clone()))
             .collect();
         let (lo, hi) = st.bounds;
@@ -1682,7 +1810,18 @@ fn wire_map(win: &SceneWindow, state: &Shared, main: slint::Weak<AppWindow>, nam
     });
 }
 
+/// The export dialog's picture: the view as it is shown now, as a PNG.
+fn wire_picture(win: &SceneWindow, main: slint::Weak<AppWindow>) {
+    let w = win.as_weak();
+    win.on_export_picture(move || {
+        if let Some(win) = w.upgrade() {
+            crate::save_png_image(&win.get_frame(), win.get_heading().to_string(), main.clone());
+        }
+    });
+}
+
 fn wire(win: &SceneWindow, state: &Shared) {
+    win.set_software_rendering(crate::gpu::software());
     wire_view(win, state);
     wire_more(win, state);
     wire_fly(win, state);
@@ -1702,34 +1841,73 @@ fn show_more(win: &SceneWindow, more: Option<&More>) {
         name: name.into(),
         on: false,
         head: head(n).into(),
+        all: false,
+        grouped: first.is_some_and(|first| n >= first),
     };
     let rows: Vec<crate::ViewExtra> = rows.iter().enumerate().map(row).collect();
     win.set_view_has_more(more.is_some());
     win.set_view_extras(slint::ModelRc::new(slint::VecModel::from(rows)));
 }
 
-/// The switches for what of the map is loaded only when switched on.
+/// The rows of the group that starts at the headed row `first`: up to the next heading.
+fn group_of(rows: &[crate::ViewExtra], first: usize) -> std::ops::Range<usize> {
+    let more = rows.iter().skip(first + 1).take_while(|r| r.head.is_empty()).count();
+    first..(first + 1 + more).min(rows.len())
+}
+
+/// Shows `rows` of "Load as well" as switched on or off, and each group's heading as on when all
+/// of its rows are. The list is made anew, so that every check box shows it.
+fn mark_rows(win: &SceneWindow, rows: std::ops::Range<usize>, on: bool) {
+    use slint::Model;
+    let mut all: Vec<crate::ViewExtra> = win.get_view_extras().iter().collect();
+    for row in all.iter_mut().take(rows.end).skip(rows.start) {
+        row.on = on;
+    }
+    for first in 0..all.len() {
+        if !all[first].head.is_empty() {
+            all[first].all = all[group_of(&all, first)].iter().all(|r| r.on);
+        }
+    }
+    win.set_view_extras(slint::ModelRc::new(slint::VecModel::from(all)));
+}
+
+/// Switches on or off what a row of "Load as well" stands for; where to fly to for it.
+fn switch_part(more: &More, row: usize, on: bool) -> Option<[f32; 3]> {
+    match more.rows.get(row)?.1 {
+        Part::Interiors(group) => {
+            more.switches.show_interiors(group, on);
+            None
+        }
+        // A part away from the map: there when it is switched on, back when it is switched off.
+        Part::Extra(number, at) => {
+            more.switches.show_extra(number, on);
+            if on { Some(at) } else { more.home }
+        }
+    }
+}
+
+/// Switches `rows` of "Load as well" on or off: in the list, and on the map.
+fn switch_rows(win: &SceneWindow, state: &Shared, rows: std::ops::Range<usize>, on: bool) {
+    mark_rows(win, rows.clone(), on);
+    switch_more(win, state, |more| rows.fold(None, |to, row| switch_part(more, row, on).or(to)));
+}
+
+/// The switches for what of the map is loaded only when switched on: one row, or a whole group
+/// (all interiors) by its heading.
 fn wire_more(win: &SceneWindow, state: &Shared) {
     let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_view_extra_toggled(move |row, on| {
-        let Some(win) = w.upgrade() else { return };
-        // The row knows it too: it is drawn anew when the menu is opened again.
-        use slint::Model;
-        let rows = win.get_view_extras();
-        if let Some(shown) = usize::try_from(row).ok().and_then(|r| Some((r, rows.row_data(r)?))) {
-            rows.set_row_data(shown.0, crate::ViewExtra { on, ..shown.1 });
+        if let (Some(win), Ok(row)) = (w.upgrade(), usize::try_from(row)) {
+            switch_rows(&win, &s, row..row + 1, on);
         }
-        switch_more(&win, &s, |more| match more.rows.get(usize::try_from(row).ok()?)?.1 {
-            Part::Interiors(group) => {
-                more.switches.show_interiors(group, on);
-                None
-            }
-            // A part away from the map: there when it is switched on, back when it is switched off.
-            Part::Extra(number, at) => {
-                more.switches.show_extra(number, on);
-                if on { Some(at) } else { more.home }
-            }
-        });
+    });
+    let (w, s) = (win.as_weak(), Rc::clone(state));
+    win.on_view_group_toggled(move |first, on| {
+        use slint::Model;
+        if let (Some(win), Ok(first)) = (w.upgrade(), usize::try_from(first)) {
+            let rows: Vec<crate::ViewExtra> = win.get_view_extras().iter().collect();
+            switch_rows(&win, &s, group_of(&rows, first), on);
+        }
     });
 }
 
@@ -1745,8 +1923,29 @@ fn switch_more(win: &SceneWindow, state: &Shared, switch: impl FnOnce(&More) -> 
     render_frame(win, state);
 }
 
-/// Weather sliders.
+/// The levels of detail chosen in the view panel.
+fn levels_of(index: i32) -> Levels {
+    match index {
+        1 => Levels::Detail,
+        2 => Levels::StandIns,
+        _ => Levels::Auto,
+    }
+}
+
+/// Weather sliders, and the levels of detail shown.
 fn wire_view(win: &SceneWindow, state: &Shared) {
+    let s = Rc::clone(state);
+    win.on_view_levels_changed(move |index| {
+        if let Some(stream) = s.borrow_mut().as_mut().and_then(|st| st.stream.as_mut()) {
+            stream.set_levels(levels_of(index));
+        }
+    });
+    let s = Rc::clone(state);
+    win.on_view_level_colours_changed(move |on| {
+        if let Some(stream) = s.borrow_mut().as_mut().and_then(|st| st.stream.as_mut()) {
+            stream.set_level_colours(on);
+        }
+    });
     let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_view_changed(move || {
         let Some(win) = w.upgrade() else { return };
@@ -1758,6 +1957,7 @@ fn wire_view(win: &SceneWindow, state: &Shared) {
             weather.range = win.get_view_range();
             weather.moving = win.get_view_water();
             weather.sea = win.get_view_sea();
+            (weather.gloss, weather.shading) = crate::viewer::options::shading(win.get_view_shading());
         }
         move_water(&win, &s);
         render_frame(&win, &s);
@@ -2050,11 +2250,18 @@ pub fn debug_pose(time: f32, free: bool) {
     render_frame(&win, &state);
 }
 
+/// Whether an open scene window shows its guided tour.
+pub(crate) fn touring() -> bool {
+    OPEN.with(|o| o.borrow().iter().any(|(_, w, _)| !w.get_tour().is_empty()))
+}
+
 /// The most recently opened scene window (for debug snapshots).
 #[cfg(debug_assertions)]
 pub fn newest() -> Option<SceneWindow> {
     OPEN.with(|o| o.borrow().last().map(|(_, w, _)| w.clone_strong()))
 }
+
+mod painter;
 
 #[cfg(test)]
 mod tests;

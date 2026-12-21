@@ -149,6 +149,102 @@ fn opening_a_favourite_goes_to_its_place() {
     assert_eq!(with_app(|a| position(a, -1)), None);
 }
 
+fn favourite(path: &str, file: &str) -> Favourite {
+    Favourite { path: path.into(), file: file.into(), ..Favourite::default() }
+}
+
+#[test]
+fn a_place_or_a_file_that_is_not_there_any_more_is_found_missing() {
+    let s = game_folder();
+    let game = game_path(&s);
+    let here = |path, file| presence(&game, None, false, &favourite(path, file));
+    assert_eq!(here("", ""), Presence::Here);
+    assert_eq!(here("common.rpf/data", ""), Presence::Here);
+    assert_eq!(here("common.rpf/data", "HELLO.txt"), Presence::Here, "names match in any case");
+    assert_eq!(here("common.rpf/inner.rpf/deep", ""), Presence::Here);
+    assert_eq!(here("readme.txt", ""), Presence::Here, "a place naming a file");
+    assert_eq!(here("common.rpf/data", "gone.txt"), Presence::FileGone);
+    assert_eq!(here("common.rpf/gone", ""), Presence::Gone);
+    assert_eq!(here("common.rpf/data/gone.txt", ""), Presence::Gone);
+    assert_eq!(here("old.rpf/data", "hello.txt"), Presence::Gone);
+    assert_eq!(here("no folder", ""), Presence::Gone);
+}
+
+#[test]
+fn a_missing_favourite_is_kept_removed_or_kept_as_its_folder() {
+    let s = game_folder();
+    install_app(Some(&game_path(&s)));
+    let ui = headless();
+    add_place(&ui, Place::file("common.rpf/data", "gone.txt"));
+    add(&ui, "common.rpf/gone");
+    let saved = |i: usize| with_app(|a| a.cfg.favourites[i].clone());
+    let missing_rows = |ui: &AppWindow| ui.get_favourites().iter().filter(|f| f.missing).count();
+
+    ask_missing(&ui, &saved(0), Presence::FileGone);
+    assert!(ui.get_favourite_missing_visible() && ui.get_favourite_missing_file());
+    assert_eq!(ui.get_favourite_missing_name(), "gone.txt");
+    assert_eq!(ui.get_favourite_missing_place(), "common.rpf/data/gone.txt");
+    assert_eq!(missing_rows(&ui), 1, "marked in the list");
+    missing_answered(&ui, KEEP);
+    assert!(!ui.get_favourite_missing_visible());
+    assert_eq!(names(&ui).len(), 2, "kept");
+
+    ask_missing(&ui, &saved(0), Presence::FileGone);
+    missing_answered(&ui, KEEP_FOLDER);
+    assert_eq!(
+        (saved(0).name.as_str(), saved(0).path.as_str(), saved(0).file.as_str()),
+        ("data", "common.rpf/data", "")
+    );
+    assert_eq!(missing_rows(&ui), 0, "the folder is there");
+
+    ask_missing(&ui, &saved(1), Presence::Gone);
+    assert!(!ui.get_favourite_missing_file());
+    missing_answered(&ui, REMOVE);
+    assert_eq!(names(&ui), ["data||common.rpf/data"]);
+    assert_eq!(ui.get_status(), "Removed gone from the favourites");
+    missing_answered(&ui, REMOVE); // nothing asked any more
+    assert_eq!(names(&ui).len(), 1);
+}
+
+#[test]
+fn keeping_only_the_folder_of_a_favourite_that_is_one_already_leaves_one() {
+    let s = game_folder();
+    install_app(Some(&game_path(&s)));
+    let ui = headless();
+    add(&ui, "common.rpf/data");
+    add_place(&ui, Place::file("common.rpf/data", "gone.txt"));
+    ask_missing(&ui, &with_app(|a| a.cfg.favourites[1].clone()), Presence::FileGone);
+    missing_answered(&ui, KEEP_FOLDER);
+    assert_eq!(names(&ui), ["data||common.rpf/data"]);
+}
+
+#[test]
+fn the_window_marks_the_missing_favourites_and_removes_them_together() {
+    let s = game_folder();
+    install_app(Some(&game_path(&s)));
+    let ui = headless();
+    add(&ui, "common.rpf/data");
+    add(&ui, "common.rpf/gone");
+    add(&ui, "old.rpf");
+    open_window(&ui);
+    let win = super::window().expect("window");
+    assert_eq!(win.get_missing_count(), 0, "not looked at yet");
+    for i in [1, 2] {
+        let f = with_app(|a| a.cfg.favourites[i].clone());
+        mark(&f, presence(&game_path(&s), None, false, &f));
+    }
+    show(&ui);
+    assert_eq!(win.get_missing_count(), 2);
+    assert_eq!(
+        win.get_nodes().iter().filter(|n| n.missing).map(|n| n.title.to_string()).collect::<Vec<_>>(),
+        ["gone", "old.rpf"]
+    );
+    remove_missing(&ui);
+    assert_eq!(names(&ui), ["data||common.rpf/data"]);
+    assert_eq!(ui.get_status(), "Removed 2 missing favourites");
+    assert_eq!(win.get_missing_count(), 0);
+}
+
 #[test]
 fn the_context_menu_saves_into_a_folder_offers_the_last_three_and_asks_for_one() {
     let s = Scratch::new("favourites-folders");
@@ -288,4 +384,25 @@ fn the_import_starts_in_the_openiv_folder_of_the_open_game() {
     assert_eq!((folder("GTA V"), folder("GTA V Enhanced")), (Some("Five"), Some("Five")));
     assert_eq!((folder("GTA IV"), folder("RDR2"), folder("Max Payne 3")), (Some("IV"), Some("RDR3"), Some("Payne")));
     assert_eq!((folder("GTA VI"), openiv_folder(None)), (None, None));
+}
+
+#[test]
+fn the_import_dialog_starts_in_the_deepest_openiv_folder_there_is() {
+    let local = PathBuf::from("local");
+    let roaming = PathBuf::from("roaming");
+    let studio = |base: &Path| base.join("New Technology Studio");
+    let five = studio(&local).join("OpenIV").join("pc").join("Five");
+    let start = |there: &[PathBuf], game| {
+        openiv_start_dir(&[local.clone(), roaming.clone()], game, |d| there.iter().any(|t| t == d))
+    };
+    // The open game's folder first, built part by part (no mixed separators).
+    assert_eq!(start(&[five.clone(), studio(&local).join("OpenIV")], Some("GTA V")), Some(five.clone()));
+    assert!(five.components().all(|c| !c.as_os_str().to_string_lossy().contains('/')));
+    // A game OpenIV does not know: its settings folder.
+    let openiv = studio(&local).join("OpenIV");
+    assert_eq!(start(&[five, openiv.clone()], Some("GTA VI")), Some(openiv));
+    // Only the program's folder in %APPDATA%.
+    let apps = studio(&roaming).join("Apps").join("OpenIV");
+    assert_eq!(start(std::slice::from_ref(&apps), None), Some(apps));
+    assert_eq!(start(&[], Some("GTA V")), None);
 }

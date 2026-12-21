@@ -213,10 +213,10 @@ fn wired(ui: &AppWindow) -> Calls {
         move || calls.borrow_mut().push(name.to_owned())
     };
     ui.on_extract_selected(log("extract", &calls));
-    ui.on_save_png(log("png", &calls));
     ui.on_archive_replace(log("replace", &calls));
     ui.on_archive_rename(log("rename", &calls));
     ui.on_archive_delete(log("delete", &calls));
+    ui.on_trash_selected(log("trash", &calls));
     ui.on_texture_replace(log("texture-replace", &calls));
     ui.on_texture_remove(log("texture-remove", &calls));
     ui.on_uninstall_group(log("uninstall", &calls));
@@ -235,12 +235,10 @@ fn context_menu_actions_reach_the_matching_callbacks() {
     show("a", disk(), vec![item("x.txt", ItemKind::File), item("y.txt", ItemKind::File)]);
     let ui = headless();
     let calls = wired(&ui);
-    for (action, row) in
-        [("open", 1), ("extract", 0), ("png", 0), ("replace", 0), ("rename", 0), ("delete", 0), ("uninstall", 0)]
-    {
+    for (action, row) in [("open", 1), ("extract", 0), ("replace", 0), ("rename", 0), ("delete", 0), ("uninstall", 0)] {
         act(&ui, row, action);
     }
-    assert_eq!(*calls.borrow(), ["open 1", "extract", "png", "replace", "rename", "delete", "uninstall"]);
+    assert_eq!(*calls.borrow(), ["open 1", "extract", "replace", "rename", "delete", "uninstall"]);
 }
 
 #[test]
@@ -255,6 +253,22 @@ fn replace_and_delete_mean_textures_when_a_dictionary_is_open() {
 }
 
 #[test]
+fn deleting_or_trashing_a_marked_row_works_on_all_rows_selected_together() {
+    show("a", disk(), vec![item("x.txt", ItemKind::File), item("y.txt", ItemKind::File), item("z", ItemKind::Dir)]);
+    let ui = headless();
+    let calls = wired(&ui);
+    marks::mark_all(&ui);
+    row_action(&ui, 1, "trash");
+    assert_eq!(ui.get_marked_count(), 3);
+    row_action(&ui, 1, "delete");
+    assert_eq!(ui.get_marked_count(), 3);
+    ui.set_texture_mode(true);
+    row_action(&ui, 1, "delete");
+    assert_eq!(ui.get_marked_count(), 0, "a texture is removed alone");
+    assert_eq!(*calls.borrow(), ["trash", "delete", "texture-remove"]);
+}
+
+#[test]
 fn an_unknown_action_does_nothing() {
     show("a", disk(), vec![item("x.txt", ItemKind::File)]);
     let ui = headless();
@@ -266,11 +280,19 @@ fn an_unknown_action_does_nothing() {
 }
 
 #[test]
-fn exporting_a_model_that_is_still_loading_says_so() {
+fn exporting_a_ped_that_is_still_loading_says_so() {
+    show("a", disk(), vec![item("player_zero", ItemKind::Ped)]);
+    let ui = headless();
+    act(&ui, 0, "export:gltf");
+    assert_eq!(ui.get_status(), "The model is still loading.");
+}
+
+#[test]
+fn a_model_not_in_the_viewer_is_converted_like_a_batch() {
     show("a", disk(), vec![item("adder.ydr", ItemKind::Resource)]);
     let ui = headless();
-    act(&ui, 0, "gltf");
-    assert_eq!(ui.get_status(), "The model is still loading.");
+    act(&ui, 0, "export:gltf");
+    assert_eq!(ui.get_status(), "Open a game folder first.", "the batch export asks for the game first");
 }
 
 #[test]
@@ -313,4 +335,15 @@ fn actions_on_a_missing_row_do_nothing() {
     }
     assert_eq!(ui.get_status(), "");
     assert!(!ui.get_busy());
+}
+
+#[test]
+fn both_texture_exports_work_on_all_textures_selected_in_a_dictionary() {
+    let ui = headless();
+    for export in ["export:png", "export:dds"] {
+        ui.set_texture_mode(true);
+        assert!(on_selection(&ui, export), "{export}");
+        ui.set_texture_mode(false);
+        assert!(!on_selection(&ui, export), "{export}");
+    }
 }

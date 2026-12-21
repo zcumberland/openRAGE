@@ -1,0 +1,133 @@
+// Tabs: PillTabs, Segment.
+// Part of the component library (see README.md). All user-visible strings go through @tr().
+
+import { Theme } from "../theme.slint";
+
+// Tabs as a row of pills on a soft track: the chosen one is lifted. Left / Right move between them.
+export component PillTabs inherits Rectangle {
+    in property <[string]> tabs;
+    // Tabs with nothing to show, left out (missing entries count as shown).
+    in property <[bool]> hidden;
+    in-out property <int> current;
+    // The tab drawn as chosen: the first shown one while the chosen one is left out.
+    property <int> lit: root.hidden[root.current] ? max(0, root.next-shown(-1, 1)) : root.current;
+    callback chosen(int);
+    // The lifted pill behind the chosen tab: where it is, and whether it glides there (only
+    // once the user picked a tab, so it does not slide in when the window opens).
+    property <length> mark-x;
+    property <length> mark-width;
+    property <bool> glide;
+    function pick(i: int) {
+        root.glide = true;
+        root.current = i;
+        root.chosen(i);
+    }
+    pure function shown(t: int) -> bool {
+        t >= 0 && t < root.tabs.length && !root.hidden[t]
+    }
+    // The next shown tab from `from` in direction `step` (±1), or -1 (looks up to five tabs on).
+    pure function next-shown(from: int, step: int) -> int {
+        root.shown(from + step) ? from + step
+            : root.shown(from + 2 * step) ? from + 2 * step
+            : root.shown(from + 3 * step) ? from + 3 * step
+            : root.shown(from + 4 * step) ? from + 4 * step
+            : root.shown(from + 5 * step) ? from + 5 * step : -1
+    }
+    height: Theme.control-height + 8px;
+    border-radius: self.height / 2;
+    background: Theme.pill;
+    accessible-role: tab-list;
+    if root.mark-width > 0: Rectangle {
+        x: root.mark-x;
+        y: 4px;
+        width: root.mark-width;
+        height: root.height - 8px;
+        border-radius: self.height / 2;
+        background: Theme.raised;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: Theme.shadow;
+        animate x, width { duration: root.glide ? Theme.motion : 0ms; easing: ease-out; }
+    }
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && root.next-shown(root.lit, -1) >= 0) {
+                root.pick(root.next-shown(root.lit, -1));
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.next-shown(root.lit, 1) >= 0) {
+                root.pick(root.next-shown(root.lit, 1));
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 2px;
+        for t[i] in root.tabs: Rectangle {
+            // Tells the lifted pill where the chosen tab is, also after a resize.
+            property <bool> lit: i == root.lit;
+            function mark() {
+                if (self.lit) {
+                    root.mark-x = self.x;
+                    root.mark-width = self.width;
+                }
+            }
+            changed lit => { self.mark(); }
+            changed x => { self.mark(); }
+            changed width => { self.mark(); }
+            init => { self.mark(); }
+            visible: !root.hidden[i];
+            horizontal-stretch: root.hidden[i] ? 0 : 1;
+            // Roomy while the tabs fit; closer together (down to a small margin) where they would not.
+            preferred-width: root.hidden[i] ? 0px : label.preferred-width + 2 * Theme.space-l;
+            // At large text sizes the names shorten with "…" rather than the last tab leaving the strip.
+            min-width: root.hidden[i] ? 0px : min(label.preferred-width, 48px) + 2 * Theme.space-s;
+            max-width: root.hidden[i] ? 0px : 100000px;
+            border-radius: self.height / 2;
+            background: i != root.lit && ta.has-hover ? Theme.pill-hover : transparent;
+            animate background { duration: Theme.motion-fast; }
+            accessible-role: tab;
+            accessible-label: t;
+            accessible-item-selected: i == root.lit;
+            accessible-action-default => { root.pick(i); }
+            ta := TouchArea {
+                clicked => {
+                    fs.focus();
+                    root.pick(i);
+                }
+            }
+            label := Text {
+                width: min(self.preferred-width, parent.width - 2 * Theme.space-s);
+                text: t;
+                overflow: elide;
+                font-weight: i == root.lit ? 600 : 400;
+                color: i == root.lit ? Theme.text : Theme.text-muted;
+            }
+        }
+    }
+}
+
+// One choice of a segmented control: put some in a row; the chosen one is filled with the accent.
+export component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 30px;
+    min-width: label.preferred-width + 2 * Theme.space-m;
+    border-radius: Theme.radius;
+    background: root.on ? Theme.accent : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.motion-fast; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        font-weight: root.on ? 600 : 400;
+        color: root.on ? Theme.selection-text : Theme.text;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

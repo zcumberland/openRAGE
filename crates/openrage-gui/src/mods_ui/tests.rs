@@ -86,7 +86,8 @@ fn installing_without_a_package_does_nothing() {
     install_app(Some(&game_path(&s)));
     let ui = headless();
     install_package(&ui);
-    assert!(!ui.get_oiv_running());
+    assert_eq!(ui.get_status(), "");
+    assert!(oiv_install_ui::window().is_none());
 }
 
 #[test]
@@ -105,4 +106,15 @@ fn opening_a_package_without_a_game_does_nothing() {
     let ui = headless();
     open_package(&ui, PathBuf::from("pack.oiv"));
     assert_eq!(ui.get_status(), "");
+}
+
+#[test]
+fn the_changes_of_a_package_are_counted_by_its_group() {
+    let s = game_folder();
+    let game = game_path(&s);
+    assert_eq!(recorded(&game, "Pack 1.0"), 0);
+    journal(&s).grouped(Some("Pack 1.0")).record_created("a.rpf", "Created a.rpf").unwrap();
+    journal(&s).grouped(Some("Pack 1.0")).record_created("b.rpf", "Created b.rpf").unwrap();
+    journal(&s).grouped(Some("Other")).record_created("c.rpf", "Created c.rpf").unwrap();
+    assert_eq!((recorded(&game, "Pack 1.0"), recorded(&game, "Other")), (2, 1));
 }

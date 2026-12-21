@@ -31,6 +31,7 @@ pub(crate) fn open(ui: &AppWindow, tab: i32) {
 fn create(ui: &AppWindow) -> Option<SettingsWindow> {
     let win = SettingsWindow::new().ok()?;
     wire(ui, &win);
+    crate::tour::settings::wire(ui, &win);
     let timer = slint::Timer::default();
     let (main, own) = (ui.as_weak(), win.as_weak());
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
@@ -46,6 +47,7 @@ fn create(ui: &AppWindow) -> Option<SettingsWindow> {
 
 /// Shows the main window's settings in the settings window.
 fn sync(ui: &AppWindow, win: &SettingsWindow) {
+    win.set_ui_language_index(ui.get_ui_language_index());
     win.set_theme_mode(ui.get_theme_mode());
     accent::apply(win);
     win.set_ask_game(ui.get_ask_game());
@@ -57,6 +59,9 @@ fn sync(ui: &AppWindow, win: &SettingsWindow) {
     win.set_gta6_names_text(ui.get_gta6_names_text());
     win.set_history_in_window(ui.get_history_in_window());
     win.set_keep_originals(ui.get_keep_originals());
+    win.set_write_in_game(ui.get_write_in_game());
+    win.set_can_write_in_game(ui.get_can_write_in_game());
+    win.set_overlay_folder(ui.get_overlay_folder());
     win.set_own_windows(ui.get_own_windows());
     win.set_log_levels(ui.get_log_levels());
     win.set_log_level_index(ui.get_log_level_index());
@@ -66,6 +71,8 @@ fn sync(ui: &AppWindow, win: &SettingsWindow) {
     win.set_plugins(ui.get_plugins());
     win.set_settings_game(ui.get_settings_game());
     win.set_settings_game_dir(ui.get_settings_game_dir());
+    win.set_tours_auto(ui.get_tours_auto());
+    win.set_tour_rows(ui.get_tour_rows());
     win.set_update_check(ui.get_update_check());
     win.set_update_prereleases(ui.get_update_prereleases());
     win.set_update_status(ui.get_update_status());
@@ -116,18 +123,32 @@ fn wire(ui: &AppWindow, win: &SettingsWindow) {
     win.on_open_game_chooser(move |can_cancel| leave(&main, &own, |ui| ui.invoke_open_game_chooser(can_cancel)));
     let (main, own) = (ui.as_weak(), win.as_weak());
     win.on_open_setup(move || leave(&main, &own, |ui| ui.invoke_open_setup()));
+    hand_on!(ui, win, on_ui_language_changed => invoke_ui_language_changed(index));
     hand_on!(ui, win, on_set_theme => invoke_set_theme(mode));
     hand_on!(ui, win, on_set_view => invoke_set_view(mode));
     hand_on!(ui, win, on_accent_chosen => invoke_accent_chosen(mode, color));
     hand_on!(ui, win, on_text_scale_chosen => invoke_text_scale_chosen(scale));
     hand_on!(ui, win, on_icon_style_chosen => invoke_icon_style_chosen(colourful));
+    hand_on!(ui, win, on_reduce_motion_changed => invoke_reduce_motion_changed(on));
     hand_on!(ui, win, on_group_by_chosen => invoke_group_by_chosen(by));
     hand_on!(ui, win, on_ask_game_changed => invoke_ask_game_changed(on));
     hand_on!(ui, win, on_overlay_toggled => invoke_overlay_toggled(on));
     hand_on!(ui, win, on_history_window_changed => invoke_history_window_changed(on));
     hand_on!(ui, win, on_keep_originals_changed => invoke_keep_originals_changed(on));
+    hand_on!(ui, win, on_write_target_changed => invoke_write_target_changed(on));
     hand_on!(ui, win, on_own_windows_changed => invoke_own_windows_changed(on));
     hand_on!(ui, win, on_x11_for_drops_changed => invoke_x11_for_drops_changed(on));
+    hand_on!(ui, win, on_tours_auto_changed => invoke_tours_auto_changed(on));
+    hand_on!(ui, win, on_tours_reset => invoke_tours_reset());
+    hand_on!(ui, win, on_tour_reset => invoke_tour_reset(id));
+    let (main, own) = (ui.as_weak(), win.as_weak());
+    win.on_tour_start(move |id| {
+        // The settings' own tour runs here; any other shows its view in the main window.
+        match own.upgrade() {
+            Some(win) if id == crate::tour::settings::ID => win.invoke_start_tour(),
+            _ => leave(&main, &own, |ui| ui.invoke_tour_start(id)),
+        }
+    });
     hand_on!(ui, win, on_update_check_changed => invoke_update_check_changed(on));
     hand_on!(ui, win, on_update_prereleases_changed => invoke_update_prereleases_changed(on));
     hand_on!(ui, win, on_update_check_now => invoke_update_check_now());
