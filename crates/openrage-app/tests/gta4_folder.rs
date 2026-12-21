@@ -167,8 +167,24 @@ fn an_entry_with_an_unsafe_name_is_not_extracted() {
     let out = Scratch::new("extract-unsafe-out");
     let archive = Gta4Archive::open(&path, None).unwrap();
     let id = archive.find_child(Gta4Archive::ROOT, "..").unwrap();
-    let error = gta4::extract(&archive, id, out.path(), &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
-    assert_eq!(error.to_string(), "unsafe path ..");
+    let summary = gta4::extract(&archive, id, out.path(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!((summary.files, summary.bytes), (0, 0));
+    assert_eq!(summary.failures, ["..: unsafe path skipped"]);
+}
+
+#[test]
+fn an_entry_with_an_unsafe_name_does_not_end_the_extraction_of_the_others() {
+    let g = Scratch::new("extract-mixed");
+    let path = write_img(&g, "mixed.img", &[("first.wdr", b"one"), ("a:b.wdr", b"x"), ("last.wdr", b"three")]);
+    let out = Scratch::new("extract-mixed-out");
+    let archive = Gta4Archive::open(&path, None).unwrap();
+    let mut seen = 0;
+    let summary =
+        gta4::extract(&archive, Gta4Archive::ROOT, out.path(), &AtomicBool::new(false), &mut |_, _| seen += 1).unwrap();
+    assert_eq!((summary.files, summary.bytes, seen), (2, 3 + 5, 3));
+    assert_eq!(summary.failures.len(), 1);
+    assert!(summary.failures[0].ends_with("/a:b.wdr: unsafe path skipped"), "{:?}", summary.failures);
+    assert_eq!(std::fs::read(summary.target.join("last.wdr")).unwrap(), b"three");
 }
 
 #[test]
