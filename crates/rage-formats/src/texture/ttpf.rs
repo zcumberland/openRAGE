@@ -46,7 +46,7 @@ mod layout;
 use layout::Layout;
 #[cfg(test)]
 use layout::PATTERNS_4K;
-pub(crate) use layout::Tiling;
+pub(crate) use layout::{Tiling, untile_volume};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

@@ -10,6 +10,8 @@
 //!
 //! The data is tiled like that of the texture pools ([`crate::ttpf`]), which
 //! tile size is told by its length. The slices of an array follow each other.
+//! A volume is stored in 4 KiB tiles that are blocks of all three directions (for 8-byte pixels 8×8×8);
+//! one with smaller levels is not read yet, as where its levels lie is not known.
 
 use rage_core::bytes::LeRead;
 
@@ -91,11 +93,28 @@ fn texture(system: &[u8], graphics: &[u8], at: usize, name: String) -> Result<Te
     let dimension = match shape {
         1 => Dimension::Texture2D,
         2 => Dimension::Cube,
-        _ => return Err("a volume, which is not read yet".into()),
+        3 if mips == 1 => Dimension::Texture3D,
+        3 => return Err("a volume with smaller levels, which is not read yet".into()),
+        _ => return Err(format!("unknown shape {shape}")),
     };
     let offset = record.u64_at(24).and_then(|p| p.checked_sub(GRAPHICS)).filter(|o| *o < PART);
     let offset = offset.ok_or("its data is not in this file")? as usize;
     let data = graphics.get(offset..).and_then(|d| d.get(..size)).ok_or("its data is cut off")?;
+    if dimension == Dimension::Texture3D {
+        let rows = crate::ttpf::untile_volume(width, height, slices, format, data);
+        let data = rows.ok_or("its layout is not understood")?;
+        return Ok(Texture {
+            name,
+            width,
+            height,
+            depth: slices,
+            levels: 1,
+            format: Format(format),
+            dimension,
+            usage: 0,
+            data,
+        });
+    }
     let tiling = Tiling::by_size(width, height, mips, format, slices, size).ok_or("its layout is not understood")?;
     let mut rows = Vec::new();
     for slice in 0..slices as usize {
@@ -220,6 +239,30 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_is_read_slice_after_slice_from_its_blocks() {
+        // 16×16×8 pixels of 4 bytes: two tiles of 8×16×8 pixels side by side.
+        let (mut system, _) = dictionary(3);
+        put(&mut system, 0x48, &0x800u64.to_le_bytes());
+        system[0x78..0x7e].copy_from_slice(&[16, 0, 16, 0, 8, 0]);
+        let mut graphics = vec![0u8; 0x2000];
+        // Pixel (9, 3, 5) is pixel (1, 3, 5) of the second tile: x0 is address bit 2, y0 and y1 are
+        // bits 3 and 5, z0 and z2 bits 4 and 10.
+        let at = 0x1000 + (1 << 2) + (1 << 3) + (1 << 5) + (1 << 4) + (1 << 10);
+        graphics[at..at + 4].copy_from_slice(&[1, 2, 3, 4]);
+        let dict = parse(&system, &graphics).unwrap();
+        assert!(dict.errors.is_empty(), "{:?}", dict.errors);
+        let t = &dict.textures[0];
+        assert_eq!((t.dimension, t.width, t.height, t.depth), (Dimension::Texture3D, 16, 16, 8));
+        assert_eq!(t.data.len(), 16 * 16 * 8 * 4);
+        let pixel = ((5 * 16 + 3) * 16 + 9) * 4;
+        assert_eq!(t.data[pixel..pixel + 4], [1, 2, 3, 4]);
+        assert_eq!(t.data.iter().filter(|b| **b != 0).count(), 4);
+        // One with smaller levels is listed, not read.
+        system[0x82] = 2;
+        assert_eq!(errors_of(&system, &graphics), ["tile: a volume with smaller levels, which is not read yet"]);
+    }
+
+    #[test]
     fn each_unreadable_texture_is_listed_with_its_reason() {
         let (system, graphics) = dictionary(1);
         let edit = |at: usize, bytes: &[u8]| {
@@ -232,7 +275,7 @@ mod tests {
         assert_eq!(errors_of(&edit(0x7a, &[0, 0]), &graphics), ["tile: impossible size"]);
         assert_eq!(errors_of(&edit(0x7c, &[0, 0]), &graphics), ["tile: impossible size"]);
         assert_eq!(errors_of(&edit(0x7c, &[0x01, 0x10]), &graphics), ["tile: impossible size"]);
-        assert_eq!(errors_of(&edit(0x7e, &[3]), &graphics), ["tile: a volume, which is not read yet"]);
+        assert_eq!(errors_of(&edit(0x7e, &[4]), &graphics), ["tile: unknown shape 4"]);
         assert_eq!(
             errors_of(&edit(0x58, &0x5000_0000u64.to_le_bytes()), &graphics),
             ["tile: its data is not in this file"]
