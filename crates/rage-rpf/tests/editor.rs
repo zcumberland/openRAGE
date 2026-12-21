@@ -72,6 +72,34 @@ fn edits_in_place_and_undoes_exactly() {
 }
 
 #[test]
+fn a_commit_that_left_the_file_as_it_was_can_be_undone_and_another_length_cannot() {
+    let original = base_archive();
+    let path = temp("rolled-back", &original);
+    let mut ed = ArchiveEditor::open(&path, None).unwrap();
+    ed.set("new/file.dat", file_entry("new/file.dat", vec![7; 5000]).unwrap()).unwrap();
+    let mut backup: Option<Backup> = None;
+    ed.commit(&mut |b| {
+        backup = Some(b.clone());
+        Ok(())
+    })
+    .unwrap();
+    let backup = backup.unwrap();
+    assert_ne!(backup.old_len, backup.new_len);
+    // The write failed after the backup was recorded and the file was put back: undoing
+    // that change finds the file at its old length and leaves it as it is.
+    std::fs::write(&path, &original).unwrap();
+    backup.restore(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    // A file of any other length was changed by something else.
+    let mut longer = original.clone();
+    longer.extend_from_slice(&[0; 7]);
+    std::fs::write(&path, &longer).unwrap();
+    let error = backup.restore(&path).unwrap_err().to_string();
+    assert!(error.contains("archive changed since"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), longer);
+}
+
+#[test]
 fn growing_table_relocates_entries() {
     let original = base_archive();
     let path = temp("grow", &original);
