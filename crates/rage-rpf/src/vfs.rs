@@ -304,6 +304,15 @@ pub fn walk(
 /// Turns an archive-internal path into a relative file-system path, or `None`
 /// if it could escape the extraction directory. Archive contents are untrusted
 /// (mods are shared freely), so every extraction must go through this.
+///
+/// Refused besides `..`, absolute paths, drives and control characters, on
+/// every system (what is extracted on one is used on another):
+///
+/// - a part that ends in a dot or a space. Windows drops both from the end of
+///   a name, so `.. ` is `..` there and `a.txt.` is `a.txt`;
+/// - the names of Windows devices (`NUL`, `CON`, `AUX`, `PRN`, `COM1` to
+///   `COM9`, `LPT1` to `LPT9`), with or without an extension. Writing to one
+///   writes no file: the bytes go to the device, and a serial port can block.
 pub fn safe_relative_path(rel: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in rel.split(['/', '\\']) {
@@ -311,6 +320,8 @@ pub fn safe_relative_path(rel: &str) -> Option<PathBuf> {
             || part == "."
             || part == ".."
             || part.contains(':')
+            || part.ends_with(['.', ' '])
+            || is_device_name(part)
             || part.chars().any(|c| c.is_control());
         if bad {
             return None;
@@ -318,6 +329,21 @@ pub fn safe_relative_path(rel: &str) -> Option<PathBuf> {
         out.push(part);
     }
     (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// Whether Windows takes a file name for a device: the name up to its first
+/// dot, without spaces at its end, whatever the case.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let numbered = |prefix: &str| {
+        stem.len() == 4
+            && stem.is_char_boundary(3)
+            && stem[..3].eq_ignore_ascii_case(prefix)
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')
+    };
+    ["con", "prn", "aux", "nul"].iter().any(|device| stem.eq_ignore_ascii_case(device))
+        || numbered("com")
+        || numbered("lpt")
 }
 
 #[cfg(test)]
@@ -330,5 +356,23 @@ mod tests {
         for bad in ["", "../x", "a/../../x", "/etc/passwd", "a//b", "C:/x", "a\\..\\b", "a/\u{0}b"] {
             assert!(safe_relative_path(bad).is_none(), "{bad:?} must be rejected");
         }
+    }
+
+    #[test]
+    fn rejects_what_windows_reads_as_another_name() {
+        for bad in ["a/.. /x", ".. /x", "a/. ./x", "a/b.txt.", "a/b.txt ", "dir./x", "dir /x", "a/..."] {
+            assert!(safe_relative_path(bad).is_none(), "{bad:?} must be rejected");
+        }
+        let devices =
+            ["nul", "NUL", "a/con", "aux.ytd", "Prn.txt", "a/COM1", "com9.dat", "lpt1", "x/LPT5.a.b", "nul .txt"];
+        for bad in devices {
+            assert!(safe_relative_path(bad).is_none(), "{bad:?} is a device");
+        }
+        let ordinary =
+            ["null", "console.ymt", "com0", "com10.dat", "lpt", "aux_light.ytd", "a.nul", "x/.hidden", "a b/c d.txt"];
+        for good in ordinary {
+            assert!(safe_relative_path(good).is_some(), "{good:?} is an ordinary name");
+        }
+        assert!(safe_relative_path("comé").is_some(), "a name that is no ASCII is no device");
     }
 }
