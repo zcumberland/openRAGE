@@ -169,12 +169,14 @@ fn shared_parts(paths: &[Vec<&str>]) -> usize {
 }
 
 /// A path on the disk OpenIV saved, as a path inside the game: the longest end of it that `exists` in the
-/// open game, or else what follows the first `shared` parts.
+/// open game, or else what follows the first `shared` parts. The drive is never part of it: joined to the
+/// game folder, a path with a drive is that path on the disk, which `exists` wherever the drive does.
 fn inside_game(disk: &[&str], shared: usize, exists: &impl Fn(&str) -> bool) -> String {
-    (0..disk.len())
+    let drive = usize::from(disk.first().is_some_and(|part| part.ends_with(':')));
+    (drive..disk.len())
         .map(|from| disk[from..].join("/"))
         .find(|rest| exists(rest))
-        .unwrap_or_else(|| disk[shared.min(disk.len())..].join("/"))
+        .unwrap_or_else(|| disk[shared.clamp(drive, disk.len())..].join("/"))
 }
 
 /// One `<item>` of OpenIV's favourites: its name, the folders it is in, and its `<archive>`, `<locationItem>`
@@ -365,6 +367,22 @@ mod tests {
         let places = import_openiv(deep, |_| false).expect("favourites");
         assert_eq!((places[0].path.as_str(), places[1].path.as_str()), ("x64n.rpf/levels", "x64"));
         assert_eq!(places[0].file, "", "no filter");
+    }
+
+    #[test]
+    fn the_drive_of_a_disk_path_is_never_a_place_in_the_game() {
+        // On Windows a path with a drive, joined to the game folder, exists whenever the drive does.
+        let places = import_openiv(OPENIV, |path| path.contains(':')).expect("favourites");
+        assert_eq!(places[0].path, "update/x64/dlcpacks/patchday2ng/dlc.rpf/x64/levels/gta5/vehicles.rpf");
+        assert_eq!((places[2].path.as_str(), places[2].file.as_str()), ("", "d3dcompiler_46.dll"));
+        let two_drives = r#"<favorites><item name="a"><archive>C:\x64n.rpf|levels</archive></item>
+            <item name="b"><archive>D:\update</archive></item></favorites>"#;
+        let places = import_openiv(two_drives, |_| false).expect("favourites");
+        assert_eq!(
+            (places[0].path.as_str(), places[1].path.as_str()),
+            ("x64n.rpf/levels", "update"),
+            "no shared folder"
+        );
     }
 
     #[test]
