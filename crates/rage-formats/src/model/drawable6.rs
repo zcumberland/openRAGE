@@ -54,8 +54,12 @@
 //! Parts of people and animals use bones of a skeleton in another file
 //! ([`Mesh::bone_hashes`]).
 //!
-//! Not read: the other textures of materials, the lower levels of detail, and
-//! which bone meshes without bone numbers belong to.
+//! One level of detail is read: the most detailed, or the one asked for with
+//! [`crate::drawable::with_first_lod`] (a level a model lacks gives way to the
+//! next one it has).
+//!
+//! Not read: the other textures of materials, and which bone meshes without
+//! bone numbers belong to.
 //!
 //! The layout is the one found by the rpf9-explorer project
 //! (<https://github.com/breadbbbb/rpf9-explorer>), whose decoder was read to

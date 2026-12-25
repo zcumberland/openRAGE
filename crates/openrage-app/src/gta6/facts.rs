@@ -118,10 +118,14 @@ fn matcher_facts(res: &rage_resource::Resource, full: bool) -> Result<Meta, Stri
     let dict = rage_formats::anim::matcher6::parse(res).map_err(|e| e.to_string())?;
     let mut meta =
         vec![kv("Format", "Motion matchers (GTA VI)"), kv("Name", &dict.name), kv("Matchers", dict.matchers.len())];
-    for m in dict.matchers.iter().take(limit(full, 20)) {
+    let shown = limit(full, 20);
+    for m in dict.matchers.iter().take(shown) {
         let size =
             format!("{} rows × {} · {} features · {} bones", m.rows, m.row_width, m.features.len(), m.bones.len());
         meta.push(kv(&m.name, size));
+    }
+    if dict.matchers.len() > shown {
+        meta.push(note(format!("… and {} more", dict.matchers.len() - shown)));
     }
     if let [only] = dict.matchers.as_slice() {
         let bones: Vec<String> = only.bones.iter().map(|b| b.name.clone()).collect();
