@@ -153,7 +153,11 @@ fn list(res: &Resource, at: u64) -> Result<(usize, u64), ResourceError> {
     Ok((count, if count == 0 { 0 } else { res.u64(at + 8)? }))
 }
 
+/// `count` hashes at `at`; none of an empty list, whose pointer is null.
 fn hashes(res: &Resource, at: u64, count: usize) -> Result<Vec<u64>, ResourceError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     Ok(res.bytes(at, count * 8)?.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect())
 }
 
@@ -267,8 +271,9 @@ fn element_count(res: &Resource, at: u64) -> Result<usize, ResourceError> {
 fn read_set(res: &Resource, slot: u64, control: u8, count: usize) -> Result<ElementSet, ResourceError> {
     let hash = res.u32(slot)?;
     let (members, at) = list(res, slot + 8)?;
-    let elements: Vec<u16> =
-        res.bytes(at, members * 2)?.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    // An empty list has no pointer to read from.
+    let stored = if members == 0 { &[][..] } else { res.bytes(at, members * 2)? };
+    let elements: Vec<u16> = stored.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     if (hash & 0x7F) as u8 != control || elements.iter().any(|e| usize::from(*e) >= count) {
         return Err(bad(format!("set {hash:08x} of elements the file does not have")));
     }
@@ -407,6 +412,23 @@ mod tests {
         assert_eq!(
             file.sets,
             [ElementSet { hash: 0x11, elements: vec![1] }, ElementSet { hash: 0x125, elements: vec![0, 2] }]
+        );
+    }
+
+    #[test]
+    fn empty_lists_have_no_pointer_and_are_read_as_empty() {
+        // A group without assets.
+        let mut res = map();
+        res.system[0x510 + 32..0x510 + 48].fill(0);
+        assert_eq!(parse_map(&res).unwrap().groups, [Group { table: 2, hash: 0xCC33, assets: Vec::new() }]);
+        // A set without elements (the one in slot 9).
+        let mut res = motion();
+        let at = 0x210 + 9 * 24;
+        res.system[at + 8..at + 24].fill(0);
+        let file = parse_motion(&res).unwrap();
+        assert_eq!(
+            file.sets,
+            [ElementSet { hash: 0x11, elements: Vec::new() }, ElementSet { hash: 0x125, elements: vec![0, 2] }]
         );
     }
 
