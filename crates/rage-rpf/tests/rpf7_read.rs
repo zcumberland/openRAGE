@@ -425,3 +425,28 @@ fn the_span_of_an_entry_is_where_its_stored_bytes_lie_in_the_file() {
     let child = rpf.open_child(id(&rpf, "inner.rpf")).unwrap();
     assert_eq!(stored(&child, "deep.txt"), b"deep");
 }
+
+#[test]
+fn archives_that_share_their_data_are_not_opened() {
+    let s = Scratch::new();
+    let inner = flat(vec![file("a.txt", b"inside")]);
+    let mut bytes = flat(vec![file("one.rpf", &inner), file("two.rpf", &inner), file("own.rpf", &inner)]);
+    // The second archive is the data of the first once more: the trick of an archive
+    // that lists one small archive a thousand times, level after level.
+    let first_block = bytes[entry_at(1) + 5..entry_at(1) + 8].to_vec();
+    bytes[entry_at(2) + 5..entry_at(2) + 8].copy_from_slice(&first_block);
+    let rpf = s.open("outer.rpf", &bytes).unwrap();
+    for name in ["one.rpf", "two.rpf"] {
+        match rpf.open_child(id(&rpf, name)) {
+            Err(RpfError::NotAnArchive(m)) => assert!(m.ends_with("(shares its data with another archive)"), "{m}"),
+            other => panic!("{name}: {:?}", other.err()),
+        }
+    }
+    let own = rpf.open_child(id(&rpf, "own.rpf")).unwrap();
+    assert_eq!(own.read(1).unwrap(), b"inside");
+    // A walk into archives reports the two and goes on.
+    let (mut files, mut errors) = (Vec::new(), 0);
+    rage_rpf::vfs::walk(&rpf, Rpf7::ROOT, "", true, &mut |_, _, p| files.push(p.to_owned()), &mut |_| errors += 1);
+    assert_eq!((files.len(), errors), (4, 2));
+    assert!(files.contains(&"own.rpf/a.txt".to_owned()));
+}

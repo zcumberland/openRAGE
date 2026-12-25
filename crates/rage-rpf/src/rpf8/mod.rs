@@ -352,6 +352,8 @@ pub struct Rpf8 {
     names: Option<Arc<crate::rpf8::names::NameIndex>>,
     /// 0 for a file on disk, 1 for an archive inside it, and so on.
     depth: u8,
+    /// See [`Rpf8::shared_archives`]; found on first use.
+    shared: std::sync::OnceLock<std::collections::HashSet<(u64, u64)>>,
 }
 
 impl Rpf8 {
@@ -471,6 +473,9 @@ impl Rpf8 {
         if entry.offset == 0 || entry.size_on_disk >= self.size {
             return Err(RpfError::NotAnArchive(display));
         }
+        if self.shared_archives().contains(&(entry.offset, entry.size_on_disk)) {
+            return Err(RpfError::NotAnArchive(format!("{display} ({})", crate::SHARED)));
+        }
         if self.depth >= crate::MAX_NESTING {
             return Err(RpfError::TooDeep(display));
         }
@@ -481,6 +486,15 @@ impl Rpf8 {
             child.set_names(Arc::clone(names));
         }
         Ok(child)
+    }
+
+    /// The places (offset, size) of archives inside this one that share bytes with one another.
+    fn shared_archives(&self) -> &std::collections::HashSet<(u64, u64)> {
+        self.shared.get_or_init(|| {
+            let archives =
+                self.entries.iter().flatten().filter(|e| e.ext_id == 0 && e.compression == Compression::None);
+            crate::shared_ranges(archives.map(|e| (e.offset, e.size_on_disk)).collect())
+        })
     }
 
     /// Names entries that the archive's own name table left unnamed; nested
@@ -515,7 +529,18 @@ impl Rpf8 {
             let src = TableSource { base, size, name: &name, header: &header };
             Some(src.read_entries(&mut f, table_key.zip(keys.as_deref()))?)
         };
-        Ok(Rpf8 { path: path.to_path_buf(), base, display: name, header, size, entries, keys, names: None, depth: 0 })
+        Ok(Rpf8 {
+            path: path.to_path_buf(),
+            base,
+            display: name,
+            header,
+            size,
+            entries,
+            keys,
+            names: None,
+            depth: 0,
+            shared: Default::default(),
+        })
     }
 
     pub fn header(&self) -> Header {
