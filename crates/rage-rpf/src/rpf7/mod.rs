@@ -283,10 +283,14 @@ impl TocSource<'_> {
     }
 
     /// Links parents starting at the root; each entry may be claimed only once,
-    /// which also rules out cycles in a malformed table of contents.
+    /// which also rules out cycles in a malformed table of contents. Folders
+    /// nested deeper than [`crate::MAX_FOLDER_DEPTH`] are refused.
     fn link_parents(&self, entries: &mut [Entry]) -> Result<(), RpfError> {
-        let mut pending = vec![0usize];
-        while let Some(dir) = pending.pop() {
+        let mut pending = vec![(0usize, 0usize)];
+        while let Some((dir, depth)) = pending.pop() {
+            if depth > crate::MAX_FOLDER_DEPTH {
+                return Err(self.corrupt("folders nested too deep"));
+            }
             let EntryKind::Directory { first, count } = entries[dir].kind else { continue };
             let (first, count) = (first as usize, count as usize);
             if first == 0 || first.checked_add(count).is_none_or(|end| end > entries.len()) {
@@ -298,7 +302,7 @@ impl TocSource<'_> {
                 }
                 entry.parent = Some(dir);
                 if entry.is_dir() {
-                    pending.push(first + child);
+                    pending.push((first + child, depth + 1));
                 }
             }
         }

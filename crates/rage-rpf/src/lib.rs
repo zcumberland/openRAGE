@@ -39,6 +39,17 @@ pub use rpf9::{index as rpf9_index, names as rpf9_names};
 /// few levels; a crafted archive that contains itself would recurse forever.
 pub const MAX_NESTING: u8 = 16;
 
+/// How deep folders may be nested inside one archive. The games stay well
+/// below it; the walks over an archive go one call deeper per folder, and a
+/// crafted table of a million folders inside each other would end them with
+/// a stack overflow.
+pub const MAX_FOLDER_DEPTH: usize = 64;
+
+/// Whether `path` has no more folders above its file than [`MAX_FOLDER_DEPTH`].
+pub(crate) fn is_shallow(path: &str) -> bool {
+    path.bytes().filter(|b| matches!(b, b'/' | b'\\')).count() <= MAX_FOLDER_DEPTH
+}
+
 /// Most bytes one entry may unpack to. The largest files of the games are a
 /// few hundred MB; the limit keeps a crafted entry from exhausting memory.
 pub const MAX_UNPACKED: u64 = 2 << 30;
@@ -76,4 +87,18 @@ pub fn in_own_threads<R: Send>(work: impl FnOnce() -> R + Send) -> R {
             Err(panic) => std::panic::resume_unwind(panic),
         }
     })
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::{MAX_FOLDER_DEPTH, is_shallow};
+
+    #[test]
+    fn a_path_is_shallow_up_to_the_limit_of_folders() {
+        let folders = |n: usize| format!("{}file.txt", "d/".repeat(n));
+        assert!(is_shallow("file.txt"));
+        assert!(is_shallow(&folders(MAX_FOLDER_DEPTH)));
+        assert!(!is_shallow(&folders(MAX_FOLDER_DEPTH + 1)));
+        assert!(!is_shallow(&folders(MAX_FOLDER_DEPTH + 1).replace('/', "\\")));
+    }
 }
